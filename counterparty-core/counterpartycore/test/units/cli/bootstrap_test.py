@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 import sqlite3
 
 import pytest
@@ -6,6 +8,7 @@ import pyzstd
 from counterpartycore.lib import config
 from counterpartycore.lib.cli import bootstrap
 from counterpartycore.lib.cli.bootstrap import verify_signature
+from counterpartycore.lib.cli.snapshothashes import SNAPSHOT_SHA256
 
 
 def test_verify_signature():
@@ -224,13 +227,18 @@ def test_prepare_bootstrap_happy_path(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bootstrap, "compress_db", lambda db, version, level=None: db + ".zst")
     monkeypatch.setattr(bootstrap, "sign_file", lambda zst, key: zst.replace(".zst", ".sig"))
     monkeypatch.setattr(bootstrap, "verify_prepared_signature", lambda zst, sig: None)
+    monkeypatch.setattr(bootstrap, "sha256_file", lambda path: "ab" * 32)
 
     bootstrap.prepare_bootstrap(
         signing_key="dev@counterparty.io", version=f"v{config.VERSION_STRING}"
     )
 
     assert len(calls) == 2
-    assert "Prepared 2 snapshot(s)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Prepared 2 snapshot(s)" in out
+    # The digests to pin are printed as ready-to-paste SNAPSHOT_SHA256 entries.
+    assert f'"counterparty.db.zst": "{"ab" * 32}",' in out
+    assert f'"state.db.zst": "{"ab" * 32}",' in out
 
 
 # --- bootstrap (download) ---
@@ -244,3 +252,109 @@ def test_bootstrap_no_snapshot_for_network(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         bootstrap.bootstrap(no_confirm=True)
     assert exc.value.code == 1
+
+
+def test_bootstrap_requires_pinned_hash_for_default_snapshots(monkeypatch):
+    monkeypatch.setattr(bootstrap, "clean_data_dir", lambda data_dir: None)
+    monkeypatch.setattr(config, "NETWORK_NAME", "mainnet")
+    calls = []
+    monkeypatch.setattr(
+        bootstrap,
+        "download_bootstrap_files",
+        lambda data_dir, files, require_pinned_hash=False: calls.append(
+            (files, require_pinned_hash)
+        ),
+    )
+
+    bootstrap.bootstrap(no_confirm=True)
+    bootstrap.bootstrap(
+        no_confirm=True, snapshot_url="https://example.com/counterparty.db.v0.0.0.zst"
+    )
+
+    assert calls[0] == (config.BOOTSTRAP_URLS["mainnet"], True)
+    assert calls[1][1] is False
+
+
+# --- pinned snapshot digests ---
+
+
+def test_default_snapshots_have_pinned_digests():
+    # Bumping config.BOOTSTRAP_VERSION without pinning the new snapshots would
+    # make `bootstrap` reject every default snapshot.
+    for network, files in config.BOOTSTRAP_URLS.items():
+        assert files, network
+        for zst_url, _sig_url in files:
+            filename = os.path.basename(zst_url)
+            assert filename in SNAPSHOT_SHA256, f"{filename} has no pinned SHA-256 digest"
+            assert re.fullmatch(r"[0-9a-f]{64}", SNAPSHOT_SHA256[filename]), filename
+
+
+def write_snapshot(tmp_path, filename="counterparty.db.v0.0.0.zst", payload=b"snapshot"):
+    zst_path = str(tmp_path / filename)
+    with open(zst_path, "wb") as f:
+        f.write(payload)
+    return zst_path, hashlib.sha256(payload).hexdigest()
+
+
+def test_sha256_file(tmp_path):
+    zst_path, digest = write_snapshot(tmp_path, payload=b"x" * (3 * 1024 * 1024 + 7))
+    assert bootstrap.sha256_file(zst_path) == digest
+
+
+@pytest.mark.parametrize("require_pinned_hash", [True, False])
+def test_check_snapshot_hash_match(tmp_path, monkeypatch, require_pinned_hash):
+    zst_path, digest = write_snapshot(tmp_path)
+    monkeypatch.setattr(bootstrap, "SNAPSHOT_SHA256", {os.path.basename(zst_path): digest})
+
+    bootstrap.check_snapshot_hash(zst_path, require_pinned_hash)
+
+    assert os.path.exists(zst_path)
+
+
+@pytest.mark.parametrize("require_pinned_hash", [True, False])
+def test_check_snapshot_hash_mismatch(tmp_path, monkeypatch, require_pinned_hash):
+    # A pinned digest is enforced whatever URL the snapshot came from.
+    zst_path, _digest = write_snapshot(tmp_path)
+    monkeypatch.setattr(bootstrap, "SNAPSHOT_SHA256", {os.path.basename(zst_path): "00" * 32})
+
+    with pytest.raises(SystemExit) as exc:
+        bootstrap.check_snapshot_hash(zst_path, require_pinned_hash)
+
+    assert exc.value.code == 1
+    assert not os.path.exists(zst_path)
+
+
+def test_check_snapshot_hash_unpinned_required(tmp_path, monkeypatch):
+    zst_path, _digest = write_snapshot(tmp_path)
+    monkeypatch.setattr(bootstrap, "SNAPSHOT_SHA256", {})
+
+    with pytest.raises(SystemExit) as exc:
+        bootstrap.check_snapshot_hash(zst_path, require_pinned_hash=True)
+
+    assert exc.value.code == 1
+    assert not os.path.exists(zst_path)
+
+
+def test_check_snapshot_hash_unpinned_optional(tmp_path, monkeypatch, capsys):
+    zst_path, _digest = write_snapshot(tmp_path)
+    monkeypatch.setattr(bootstrap, "SNAPSHOT_SHA256", {})
+
+    bootstrap.check_snapshot_hash(zst_path, require_pinned_hash=False)
+
+    assert os.path.exists(zst_path)
+    assert "relying on its signature only" in capsys.readouterr().out
+
+
+def test_verify_and_decompress_checks_hash_before_signature(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        bootstrap,
+        "check_snapshot_hash",
+        lambda path, require_pinned_hash: calls.append(("hash", require_pinned_hash)),
+    )
+    monkeypatch.setattr(bootstrap, "check_signature", lambda path, url: calls.append(("sig",)))
+    monkeypatch.setattr(bootstrap, "decompress_zst", lambda path: calls.append(("decompress",)))
+
+    bootstrap.verify_and_decompress("snapshot.zst", "snapshot.sig", None, True)
+
+    assert calls == [("hash", True), ("sig",), ("decompress",)]
