@@ -108,6 +108,21 @@ def test_id_persists_in_data_dir_and_migrates_legacy(tmp_path):
             encoding="utf-8"
         ) == "migrated-uuid-1234"
         assert not (legacy_dir / ".counterparty-node-uuid").exists()
+
+        # Fresh generation and OSError fallback to state_dir
+        fresh_state_dir = tmp_path / "fresh_state"
+        bad_file = tmp_path / "not_a_dir"
+        bad_file.write_text("x", encoding="utf-8")
+        config.DATA_DIR = str(bad_file / "sub")
+        with (
+            patch("appdirs.user_state_dir", return_value=str(fresh_state_dir)),
+            patch("os.path.expanduser", return_value=str(tmp_path / "home")),
+        ):
+            generated = util.ID().id
+        assert len(generated) == 36
+        assert (fresh_state_dir / ".counterparty-node-uuid").read_text(
+            encoding="utf-8"
+        ) == generated
     finally:
         if original_data_dir is None and hasattr(config, "DATA_DIR"):
             delattr(config, "DATA_DIR")

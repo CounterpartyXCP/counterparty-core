@@ -291,6 +291,7 @@ def test_add_config_arguments_append_action():
 
 def test_initialise_config_onion_backend_disables_telemetry(tmp_path, preserve_config):
     initialise.initialise_config(
+        regtest=True,
         no_telemetry=False,
         data_dir=str(tmp_path),
         cache_dir=str(tmp_path),
