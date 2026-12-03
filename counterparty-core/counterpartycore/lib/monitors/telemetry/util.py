@@ -54,25 +54,40 @@ def __read_config_with_default(key, default):
 
 class ID:
     def __init__(self):
-        # if file exists, read id from file
-        # else create new id and write to file
-        user_id = None
-
         state_dir = appdirs.user_state_dir(
             appauthor=config.XCP_NAME, appname=config.APP_NAME, roaming=True
         )
-        if not os.path.isdir(state_dir):
-            os.makedirs(state_dir, mode=0o755)
-        node_uid_filepath = os.path.join(state_dir, ".counterparty-node-uuid")
+        legacy_state_filepath = os.path.join(state_dir, ".counterparty-node-uuid")
+        legacy_home_filepath = os.path.join(os.path.expanduser("~"), ".counterparty-node-uuid")
 
-        # Migrate old file
-        node_uid_old_filepath = os.path.join(os.path.expanduser("~"), ".counterparty-node-uuid")
-        if os.path.exists(node_uid_old_filepath):
-            os.rename(node_uid_old_filepath, node_uid_filepath)
+        data_dir = getattr(config, "DATA_DIR", None)
+        target_dir = data_dir if isinstance(data_dir, str) and data_dir else state_dir
+        try:
+            os.makedirs(target_dir, mode=0o755, exist_ok=True)
+            node_uid_filepath = os.path.join(target_dir, ".counterparty-node-uuid")
+        except OSError:
+            os.makedirs(state_dir, mode=0o755, exist_ok=True)
+            node_uid_filepath = legacy_state_filepath
+
+        for old_path in (legacy_home_filepath, legacy_state_filepath):
+            if (
+                old_path != node_uid_filepath
+                and os.path.exists(old_path)
+                and not os.path.exists(node_uid_filepath)
+            ):
+                try:
+                    with open(old_path, encoding="utf-8") as src:
+                        migrated = src.read().strip()
+                    if migrated:
+                        with open(node_uid_filepath, "w", encoding="utf-8") as dst:
+                            dst.write(migrated)
+                        os.remove(old_path)
+                except OSError:
+                    pass
 
         if os.path.exists(node_uid_filepath):
             with open(node_uid_filepath, encoding="utf-8") as f:
-                user_id = f.read()
+                user_id = f.read().strip()
         else:
             user_id = str(uuid4())
             with open(node_uid_filepath, "w", encoding="utf-8") as f:

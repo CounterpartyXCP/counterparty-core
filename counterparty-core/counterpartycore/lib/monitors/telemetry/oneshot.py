@@ -1,5 +1,5 @@
 import logging
-import time
+import threading
 
 from counterpartycore.lib import config
 from counterpartycore.lib.monitors.telemetry.clients.influxdb import TelemetryClientInfluxDB
@@ -8,7 +8,6 @@ from counterpartycore.lib.monitors.telemetry.collectors.influxdb import (
 )
 from counterpartycore.lib.utils.database import LedgerDBConnectionPool
 from counterpartycore.lib.utils.helpers import SingletonMeta
-from sentry_sdk import capture_exception
 
 logger = logging.getLogger(config.LOGGER_NAME)
 
@@ -17,17 +16,18 @@ class TelemetryOneShot(metaclass=SingletonMeta):
     def __init__(self):
         logger.debug("Initializing TelemetryOneShot")
         self.client = TelemetryClientInfluxDB()
+        self._inflight = threading.Lock()
 
-    def send(self, data, retry=0):
+    def send(self, data):
+        self.client.send(data)
+
+    def _send_async(self, data):
         try:
-            self.client.send(data)
+            self.send(data)
         except Exception as e:  # pylint: disable=broad-except
-            if retry < 10:
-                logger.trace(f"Error in telemetry one shot: {e}. Retrying in 2 seconds...")
-                time.sleep(2)
-                self.send(data, retry=retry + 1)
-            else:
-                raise e
+            logger.debug("Telemetry heartbeat skipped: %s", e)
+        finally:
+            self._inflight.release()
 
     def submit(self):
         try:
@@ -35,8 +35,13 @@ class TelemetryOneShot(metaclass=SingletonMeta):
                 collector = TelemetryCollectorInfluxDB(db=ledger_db)
                 data = collector.collect()
                 collector.close()
-            if data:
-                self.send(data)
+            if data and self._inflight.acquire(blocking=False):
+                worker = threading.Thread(
+                    target=self._send_async,
+                    args=(data,),
+                    name="TelemetryHeartbeat",
+                    daemon=True,
+                )
+                worker.start()
         except Exception as e:  # pylint: disable=broad-except
-            capture_exception(e)
-            logger.warning("Error in telemetry one shot: %s", e)
+            logger.debug("Telemetry collection skipped: %s", e)

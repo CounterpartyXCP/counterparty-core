@@ -124,10 +124,30 @@ def test_telemetry_collector_influxdb():
             result = collector.collect()
 
             assert "__influxdb" in result
-            assert "tags" in result["__influxdb"]
-            assert "fields" in result["__influxdb"]
-            assert "block_index" in result["__influxdb"]["fields"]
+            assert result["__influxdb"]["tags"] == []
+            assert result["__influxdb"]["fields"] == [
+                "network",
+                "version",
+                "block_index",
+                "block_hash",
+                "ledger_hash",
+            ]
             assert result["block_index"] == 123
+            for stripped in (
+                "platform",
+                "force_enabled",
+                "dockerized",
+                "uptime",
+                "txlist_hash",
+                "messages_hash",
+            ):
+                assert stripped not in result
+
+    with patch(
+        "counterpartycore.lib.ledger.events.last_message", return_value={"block_index": 123}
+    ):
+        mock_cursor.execute.return_value.fetchone.return_value = None
+        assert TelemetryCollectorInfluxDB(mock_db).collect() is None
 
 
 def test_is_running_in_docker():

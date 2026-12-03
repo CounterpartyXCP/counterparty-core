@@ -287,3 +287,13 @@ def test_add_config_arguments_append_action():
     setup.add_config_arguments(parser, config_args, configfile, add_default=True)
     args = parser.parse_args([])
     assert args.electrs_url == ["http://from-config:3000"]
+
+
+def test_initialise_config_onion_backend_disables_telemetry(tmp_path, preserve_config):
+    initialise.initialise_config(
+        no_telemetry=False,
+        data_dir=str(tmp_path),
+        cache_dir=str(tmp_path),
+        **(INITIALISE_DEFAULTS | {"backend_connect": "abcdef1234567890.onion"}),
+    )
+    assert config.NO_TELEMETRY is True

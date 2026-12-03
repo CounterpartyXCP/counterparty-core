@@ -85,3 +85,31 @@ def test_id_mocked():
         # Manually set the ID
         id_obj.id = "test-id"
         assert id_obj.id == "test-id"
+
+
+def test_id_persists_in_data_dir_and_migrates_legacy(tmp_path):
+    legacy_dir = tmp_path / "legacy_state"
+    legacy_dir.mkdir()
+    (legacy_dir / ".counterparty-node-uuid").write_text("migrated-uuid-1234", encoding="utf-8")
+    data_dir = tmp_path / "data"
+
+    original_data_dir = getattr(config, "DATA_DIR", None)
+    try:
+        config.DATA_DIR = str(data_dir)
+        with (
+            patch("appdirs.user_state_dir", return_value=str(legacy_dir)),
+            patch("os.path.expanduser", return_value=str(tmp_path / "home")),
+        ):
+            first = util.ID().id
+            second = util.ID().id
+        assert first == "migrated-uuid-1234"
+        assert second == "migrated-uuid-1234"
+        assert (data_dir / ".counterparty-node-uuid").read_text(
+            encoding="utf-8"
+        ) == "migrated-uuid-1234"
+        assert not (legacy_dir / ".counterparty-node-uuid").exists()
+    finally:
+        if original_data_dir is None and hasattr(config, "DATA_DIR"):
+            delattr(config, "DATA_DIR")
+        elif original_data_dir is not None:
+            config.DATA_DIR = original_data_dir

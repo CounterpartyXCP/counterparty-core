@@ -582,6 +582,10 @@ def initialise_config(
     config.NO_MEMPOOL = no_mempool
 
     config.NO_TELEMETRY = no_telemetry
+    if not config.NO_TELEMETRY and str(
+        getattr(config, "BACKEND_CONNECT", "")
+    ).strip().lower().endswith(".onion"):
+        config.NO_TELEMETRY = True
 
     config.DB_CONNECTION_POOL_SIZE = db_connection_pool_size
     config.DB_MAX_CONNECTIONS = db_max_connections
