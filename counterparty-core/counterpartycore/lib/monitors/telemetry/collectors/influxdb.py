@@ -1,11 +1,17 @@
 from counterpartycore.lib.monitors.telemetry.collectors.base import TelemetryCollectorBase
 
-ALLOWED_FIELDS = (
+HEARTBEAT_FIELDS = (
     "network",
+    "platform",
+    "force_enabled",
+    "dockerized",
     "version",
-    "block_index",
+    "uptime",
     "block_hash",
+    "block_index",
     "ledger_hash",
+    "txlist_hash",
+    "messages_hash",
 )
 
 
@@ -15,10 +21,9 @@ class TelemetryCollectorInfluxDB(TelemetryCollectorBase):
         if raw is None:
             return None
 
-        merged = raw | raw["last_block"]
-        data = {field: merged[field] for field in ALLOWED_FIELDS if field in merged}
+        data = raw | raw["last_block"]
         data["__influxdb"] = {
             "tags": [],
-            "fields": list(ALLOWED_FIELDS),
+            "fields": list(HEARTBEAT_FIELDS),
         }
         return data

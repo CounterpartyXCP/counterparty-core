@@ -127,21 +127,22 @@ def test_telemetry_collector_influxdb():
             assert result["__influxdb"]["tags"] == []
             assert result["__influxdb"]["fields"] == [
                 "network",
-                "version",
-                "block_index",
-                "block_hash",
-                "ledger_hash",
-            ]
-            assert result["block_index"] == 123
-            for stripped in (
                 "platform",
                 "force_enabled",
                 "dockerized",
+                "version",
                 "uptime",
+                "block_hash",
+                "block_index",
+                "ledger_hash",
                 "txlist_hash",
                 "messages_hash",
-            ):
-                assert stripped not in result
+            ]
+            assert result["block_index"] == 123
+            assert result["platform"] == "TestOS"
+            assert result["dockerized"] is True
+            assert result["force_enabled"] is True
+            assert result["uptime"] == 60
 
     with patch(
         "counterpartycore.lib.ledger.events.last_message", return_value={"block_index": 123}
