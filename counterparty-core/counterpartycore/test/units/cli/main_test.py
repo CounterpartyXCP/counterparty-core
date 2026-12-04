@@ -287,3 +287,30 @@ def test_add_config_arguments_append_action():
     setup.add_config_arguments(parser, config_args, configfile, add_default=True)
     args = parser.parse_args([])
     assert args.electrs_url == ["http://from-config:3000"]
+
+
+@pytest.mark.parametrize(
+    "backend_connect,disabled",
+    [
+        ("abcdef1234567890.onion", True),
+        ("ABCDEF1234567890.ONION.", True),
+        ("localhost", False),
+        ("onion.example.com", False),
+    ],
+)
+def test_initialise_config_onion_backend_disables_telemetry(
+    tmp_path, preserve_config, backend_connect, disabled
+):
+    with mock.patch.object(initialise, "logger") as mock_logger:
+        initialise.initialise_config(
+            regtest=True,
+            no_telemetry=False,
+            data_dir=str(tmp_path),
+            cache_dir=str(tmp_path),
+            **(INITIALISE_DEFAULTS | {"backend_connect": backend_connect}),
+        )
+    assert config.NO_TELEMETRY is disabled
+    disabled_logs = [
+        call for call in mock_logger.info.call_args_list if "Telemetry disabled" in str(call)
+    ]
+    assert len(disabled_logs) == (1 if disabled else 0)

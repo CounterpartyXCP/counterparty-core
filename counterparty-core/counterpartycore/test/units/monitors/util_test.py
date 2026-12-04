@@ -85,3 +85,71 @@ def test_id_mocked():
         # Manually set the ID
         id_obj.id = "test-id"
         assert id_obj.id == "test-id"
+
+
+def _isolate_id_paths(monkeypatch, tmp_path, data_dir, state_dir):
+    monkeypatch.setattr(config, "DATA_DIR", str(data_dir), raising=False)
+    monkeypatch.setattr("appdirs.user_state_dir", lambda **kwargs: str(state_dir))
+    monkeypatch.setattr("os.path.expanduser", lambda path: str(tmp_path / "home"))
+
+
+def test_id_persists_in_data_dir_and_copies_legacy(monkeypatch, tmp_path):
+    legacy_dir = tmp_path / "legacy_state"
+    legacy_dir.mkdir()
+    legacy_file = legacy_dir / util.NODE_UUID_FILENAME
+    legacy_file.write_text("migrated-uuid-1234", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    _isolate_id_paths(monkeypatch, tmp_path, data_dir, legacy_dir)
+
+    assert util.ID().id == "migrated-uuid-1234"
+    assert util.ID().id == "migrated-uuid-1234"
+    assert (data_dir / util.NODE_UUID_FILENAME).read_text(encoding="utf-8") == (
+        "migrated-uuid-1234"
+    )
+    # Copied, not moved: a node started with another data directory must not
+    # take the identifier away from the installation that already uses it.
+    assert legacy_file.read_text(encoding="utf-8") == "migrated-uuid-1234"
+
+    # The identifier in DATA_DIR wins over the legacy one from then on.
+    legacy_file.write_text("other-uuid", encoding="utf-8")
+    assert util.ID().id == "migrated-uuid-1234"
+
+
+def test_id_prefers_legacy_home_file(monkeypatch, tmp_path):
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    (home_dir / util.NODE_UUID_FILENAME).write_text("home-uuid", encoding="utf-8")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / util.NODE_UUID_FILENAME).write_text("state-uuid", encoding="utf-8")
+    _isolate_id_paths(monkeypatch, tmp_path, tmp_path / "data", state_dir)
+
+    assert util.ID().id == "home-uuid"
+    assert (home_dir / util.NODE_UUID_FILENAME).exists()
+
+
+def test_id_regenerates_empty_file(monkeypatch, tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    node_uuid_file = data_dir / util.NODE_UUID_FILENAME
+    node_uuid_file.write_text("\n", encoding="utf-8")
+    empty_legacy_dir = tmp_path / "state"
+    empty_legacy_dir.mkdir()
+    (empty_legacy_dir / util.NODE_UUID_FILENAME).write_text("", encoding="utf-8")
+    _isolate_id_paths(monkeypatch, tmp_path, data_dir, empty_legacy_dir)
+
+    generated = util.ID().id
+    assert len(generated) == 36
+    assert node_uuid_file.read_text(encoding="utf-8") == generated
+    assert util.ID().id == generated
+
+
+def test_id_falls_back_to_state_dir(monkeypatch, tmp_path):
+    bad_file = tmp_path / "not_a_dir"
+    bad_file.write_text("x", encoding="utf-8")
+    fresh_state_dir = tmp_path / "fresh_state"
+    _isolate_id_paths(monkeypatch, tmp_path, bad_file / "sub", fresh_state_dir)
+
+    generated = util.ID().id
+    assert len(generated) == 36
+    assert (fresh_state_dir / util.NODE_UUID_FILENAME).read_text(encoding="utf-8") == generated

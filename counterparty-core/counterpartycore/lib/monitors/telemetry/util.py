@@ -52,30 +52,52 @@ def __read_config_with_default(key, default):
     return getattr(config, key, default)
 
 
-class ID:
-    def __init__(self):
-        # if file exists, read id from file
-        # else create new id and write to file
-        user_id = None
+NODE_UUID_FILENAME = ".counterparty-node-uuid"
 
+
+def _read_node_uuid(filepath):
+    """Return the identifier stored in `filepath`, or None if it is missing, unreadable or empty."""
+    try:
+        with open(filepath, encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+class ID:
+    """Anonymous node identifier, kept in DATA_DIR so that it survives container restarts."""
+
+    def __init__(self):
         state_dir = appdirs.user_state_dir(
             appauthor=config.XCP_NAME, appname=config.APP_NAME, roaming=True
         )
-        if not os.path.isdir(state_dir):
-            os.makedirs(state_dir, mode=0o755)
-        node_uid_filepath = os.path.join(state_dir, ".counterparty-node-uuid")
+        legacy_filepaths = (
+            os.path.join(os.path.expanduser("~"), NODE_UUID_FILENAME),
+            os.path.join(state_dir, NODE_UUID_FILENAME),
+        )
 
-        # Migrate old file
-        node_uid_old_filepath = os.path.join(os.path.expanduser("~"), ".counterparty-node-uuid")
-        if os.path.exists(node_uid_old_filepath):
-            os.rename(node_uid_old_filepath, node_uid_filepath)
+        data_dir = getattr(config, "DATA_DIR", None)
+        target_dir = data_dir if isinstance(data_dir, str) and data_dir else state_dir
+        try:
+            os.makedirs(target_dir, mode=0o755, exist_ok=True)
+        except OSError:
+            target_dir = state_dir
+            os.makedirs(target_dir, mode=0o755, exist_ok=True)
+        node_uuid_filepath = os.path.join(target_dir, NODE_UUID_FILENAME)
 
-        if os.path.exists(node_uid_filepath):
-            with open(node_uid_filepath, encoding="utf-8") as f:
-                user_id = f.read()
-        else:
-            user_id = str(uuid4())
-            with open(node_uid_filepath, "w", encoding="utf-8") as f:
-                f.write(user_id)
+        node_uuid = _read_node_uuid(node_uuid_filepath)
+        if node_uuid is None:
+            # Adopt the identifier of an existing installation. The legacy file
+            # is copied, never moved: it lives outside DATA_DIR, so a node
+            # started with another data directory must not take it away from
+            # the installation that already uses it.
+            legacy_uuids = (
+                _read_node_uuid(filepath)
+                for filepath in legacy_filepaths
+                if filepath != node_uuid_filepath
+            )
+            node_uuid = next((uuid for uuid in legacy_uuids if uuid), None) or str(uuid4())
+            with open(node_uuid_filepath, "w", encoding="utf-8") as f:
+                f.write(node_uuid)
 
-        self.id = user_id
+        self.id = node_uuid

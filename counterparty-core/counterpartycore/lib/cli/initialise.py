@@ -582,6 +582,13 @@ def initialise_config(
     config.NO_MEMPOOL = no_mempool
 
     config.NO_TELEMETRY = no_telemetry
+    # A node that reaches its backend over Tor should not reveal its IP address
+    # to the telemetry server over clearnet.
+    if not config.NO_TELEMETRY and config.BACKEND_CONNECT.strip().lower().rstrip(".").endswith(
+        ".onion"
+    ):
+        config.NO_TELEMETRY = True
+        logger.info("Telemetry disabled: `backend-connect` is a .onion address.")
 
     config.DB_CONNECTION_POOL_SIZE = db_connection_pool_size
     config.DB_MAX_CONNECTIONS = db_max_connections
