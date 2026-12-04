@@ -21,5 +21,7 @@
   errors or timeouts never block `receive_rawblock` or report false Sentry
   exceptions.
 - Persist `.counterparty-node-uuid` in `DATA_DIR` so containerized nodes keep a
-  single anonymous identifier across restarts, and automatically disable
-  telemetry when `backend-connect` uses a `.onion` address.
+  single anonymous identifier across restarts. An existing identifier is copied
+  there from its previous location, which is left in place.
+- Automatically disable telemetry, with a log message, when `backend-connect`
+  uses a `.onion` address.

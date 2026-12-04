@@ -5,7 +5,9 @@ from counterpartycore.lib.monitors.telemetry.collectors.base import (
     TelemetryCollectorBase,
     TelemetryCollectorKwargs,
 )
-from counterpartycore.lib.monitors.telemetry.collectors.influxdb import TelemetryCollectorInfluxDB
+from counterpartycore.lib.monitors.telemetry.collectors.heartbeat import (
+    TelemetryCollectorHeartbeat,
+)
 from counterpartycore.lib.monitors.telemetry.collectors.interface import TelemetryCollectorI
 
 
@@ -88,7 +90,7 @@ def test_telemetry_collector_base_no_block():
         assert result is None
 
 
-def test_telemetry_collector_influxdb():
+def test_telemetry_collector_heartbeat():
     # Mock the database and cursor
     mock_db = Mock()
     mock_cursor = Mock()
@@ -120,35 +122,29 @@ def test_telemetry_collector_influxdb():
             ),
             patch("counterpartycore.lib.monitors.telemetry.util.get_system", return_value="TestOS"),
         ):
-            collector = TelemetryCollectorInfluxDB(mock_db)
+            collector = TelemetryCollectorHeartbeat(mock_db, extra="not sent")
             result = collector.collect()
 
-            assert "__influxdb" in result
-            assert result["__influxdb"]["tags"] == []
-            assert result["__influxdb"]["fields"] == [
-                "network",
-                "platform",
-                "force_enabled",
-                "dockerized",
-                "version",
-                "uptime",
-                "block_hash",
-                "block_index",
-                "ledger_hash",
-                "txlist_hash",
-                "messages_hash",
-            ]
-            assert result["block_index"] == 123
-            assert result["platform"] == "TestOS"
-            assert result["dockerized"] is True
-            assert result["force_enabled"] is True
-            assert result["uptime"] == 60
+            # Exactly the heartbeat fields: no `last_block` row, no static attributes.
+            assert result == {
+                "network": "TESTNET",
+                "platform": "TestOS",
+                "force_enabled": True,
+                "dockerized": True,
+                "version": "1.0.0",
+                "uptime": 60,
+                "block_hash": "hash123",
+                "block_index": 123,
+                "ledger_hash": "ledger_hash123",
+                "txlist_hash": "txlist_hash123",
+                "messages_hash": "messages_hash123",
+            }
 
     with patch(
         "counterpartycore.lib.ledger.events.last_message", return_value={"block_index": 123}
     ):
         mock_cursor.execute.return_value.fetchone.return_value = None
-        assert TelemetryCollectorInfluxDB(mock_db).collect() is None
+        assert TelemetryCollectorHeartbeat(mock_db).collect() is None
 
 
 def test_is_running_in_docker():

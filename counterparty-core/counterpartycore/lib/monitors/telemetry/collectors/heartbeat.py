@@ -15,15 +15,13 @@ HEARTBEAT_FIELDS = (
 )
 
 
-class TelemetryCollectorInfluxDB(TelemetryCollectorBase):
+class TelemetryCollectorHeartbeat(TelemetryCollectorBase):
+    """Collects the fields of a node heartbeat, and nothing else."""
+
     def collect(self):
         raw = super().collect()
         if raw is None:
             return None
 
         data = raw | raw["last_block"]
-        data["__influxdb"] = {
-            "tags": [],
-            "fields": list(HEARTBEAT_FIELDS),
-        }
-        return data
+        return {field: data[field] for field in HEARTBEAT_FIELDS if field in data}

@@ -8,33 +8,24 @@ from counterpartycore.lib.monitors.telemetry.util import ID
 from .interface import TelemetryClientI
 
 
-class TelemetryClientInfluxDB(TelemetryClientI):
+class TelemetryClientHeartbeat(TelemetryClientI):
+    """Posts a node heartbeat to the telemetry server as gzipped JSON over HTTPS."""
+
     def __init__(self):
         self.__id = ID().id
         self.__session = requests.Session()
 
     def send(self, data):
-        assert data["__influxdb"]
-
-        tags = data["__influxdb"]["tags"]
-        fields = data["__influxdb"]["fields"]
-
-        payload = {"id": self.__id}
-        for key in [*tags, *fields]:
-            if key in data:
-                payload[key] = data[key]
-
+        payload = {"id": self.__id, **data}
         body = gzip.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-        endpoint = f"{config.INFLUX_DB_URL.rstrip('/')}/v1/heartbeat"
-        timeout = getattr(config, "TELEMETRY_TIMEOUT", 3.0)
         response = self.__session.post(
-            endpoint,
+            f"{config.TELEMETRY_URL.rstrip('/')}/v1/heartbeat",
             data=body,
             headers={
-                "Authorization": f"Token {config.INFLUX_DB_TOKEN}",
+                "Authorization": f"Token {config.TELEMETRY_TOKEN}",
                 "Content-Type": "application/json",
                 "Content-Encoding": "gzip",
             },
-            timeout=timeout,
+            timeout=config.TELEMETRY_TIMEOUT,
         )
         response.raise_for_status()
