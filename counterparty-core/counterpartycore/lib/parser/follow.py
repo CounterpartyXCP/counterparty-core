@@ -27,6 +27,8 @@ logger = logging.getLogger(config.LOGGER_NAME)
 
 MEMPOOL_BLOCK_MAX_SIZE = 100
 ZMQ_TIMEOUT = 3000
+# Seconds handle() idles per tick when --no-mempool leaves nothing to block on.
+NO_MEMPOOL_IDLE_SLEEP = 0.1
 
 NOTIFICATION_TYPES = ["pubrawtx", "pubhashtx", "pubsequence", "pubrawblock"]
 
@@ -436,7 +438,10 @@ class BlockchainWatcher:
                         late_since = None
 
                 # Yield control to the event loop to allow other tasks to run
-                await asyncio.sleep(0)
+                # With --no-mempool nothing above blocks (the sequence socket is
+                # not read and the rawblock recv is NOBLOCK), so idle briefly
+                # instead of spinning a CPU core.
+                await asyncio.sleep(NO_MEMPOOL_IDLE_SLEEP if config.NO_MEMPOOL else 0)
             except exceptions.VersionUpdateRequiredError as error:
                 self.upgrade_error = error
                 self.stop()

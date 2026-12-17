@@ -321,6 +321,26 @@ class TestBlockchainWatcher:
             asyncio.run(watcher.handle())
             fetch.assert_not_called()
 
+    def test_handle_idles_when_mempool_disabled(self, watcher_setup):
+        """With --no-mempool nothing in handle() blocks, so each tick must sleep"""
+        watcher, _db, _backend, _state = watcher_setup
+        now = time.time()
+        # Skip the throttled protocol and rawblock checks for this tick.
+        watcher.last_protocol_check_time = now
+        watcher.last_block_check_time = now
+        delays = []
+
+        async def fake_sleep(delay):
+            delays.append(delay)
+            watcher.stop_event.set()
+
+        with mock.patch.object(follow.asyncio, "sleep", fake_sleep):
+            asyncio.run(watcher.handle())
+
+        assert len(delays) == 1
+        assert delays[0] > 0
+        assert delays[0] == follow.NO_MEMPOOL_IDLE_SLEEP
+
     def test_handle_stops_cleanly_at_upgrade_boundary(self, watcher_setup, monkeypatch):
         watcher, _db, _backend, state = watcher_setup
         state.current_block_count.return_value = 100
