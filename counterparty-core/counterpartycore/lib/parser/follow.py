@@ -68,15 +68,15 @@ def get_zmq_notifications_addresses():
 
 
 def start_blockchain_watcher(db):
-    try:
-        CurrentState().set_ledger_state(db, "Following")
-        return BlockchainWatcher(db)
-    except exceptions.BitcoindZMQError as e:
-        logger.error(e)
-        logger.warning("Sleeping 5 seconds, catching up again, then retrying...")
-        time.sleep(5)
-        blocks.catch_up(db)
-        return start_blockchain_watcher(db)
+    while True:
+        try:
+            CurrentState().set_ledger_state(db, "Following")
+            return BlockchainWatcher(db)
+        except exceptions.BitcoindZMQError as e:
+            logger.error(e)
+            logger.warning("Sleeping 5 seconds, catching up again, then retrying...")
+            time.sleep(5)
+            blocks.catch_up(db)
 
 
 class BlockchainWatcher:
