@@ -301,6 +301,15 @@ def test_compose_attach_documents_destination_vout_as_int():
     assert arg["type"] == "int"
 
 
+def test_bitcoin_utxos_route_documents_address():
+    # prepare_route_args() skips unannotated arguments, so the route listed
+    # neither a description nor an example for its path parameter.
+    (arg,) = get_route_args("/v2/bitcoin/addresses/<address>/utxos", "address")
+    assert arg["type"] == "str"
+    assert arg["required"] is True
+    assert arg["description"].startswith("The address to search for")
+
+
 def test_routes_only_document_available_show_unconfirmed_args():
     assert get_route_args("/v2/transactions", "show_unconfirmed")
     assert get_route_args("/v2/blocks/<int:block_index>/transactions", "show_unconfirmed")
