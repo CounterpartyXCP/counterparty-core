@@ -26,7 +26,6 @@
 - Automatically disable telemetry, with a log message, when `backend-connect`
   uses a `.onion` address.
 
-
 ## API
 
 - Stop serving `/v2/bitcoin/getmempoolinfo`, `/v2/bitcoin/addresses/utxos`,
