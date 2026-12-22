@@ -31,6 +31,17 @@ from counterpartycore.lib.utils import database, helpers, parserhealth, protocol
 logger = logging.getLogger(config.LOGGER_NAME)
 D = decimal.Decimal
 
+_SECRET_CONFIG_SUBSTRINGS = ("PASSWORD", "SECRET", "COOKIE", "TOKEN", "KEY", "DSN")
+
+
+def _redact_config_value(key, val):
+    if any(s in key.upper() for s in _SECRET_CONFIG_SUBSTRINGS) and val:
+        return "***"
+    if isinstance(val, str) and "://" in val and "@" in val:
+        return backend.bitcoind.clean_url_for_log(val)
+    return val
+
+
 OK_GREEN = colored("[OK]", "green")
 SPINNER_STYLE = "bouncingBar"
 
@@ -115,11 +126,10 @@ class CounterpartyServer(threading.Thread):
 
         # Log all config parameters, sorted by key
         # Filter out default values, these should be set in a different way
-        # Redact secrets so DEBUG logs / Sentry breadcrumbs don't leak the
-        # bitcoind RPC password, API password, or auth cookies.
-        secret_substrings = ("PASSWORD", "SECRET", "COOKIE", "TOKEN", "KEY")
+        # Redact secrets and URL credentials so DEBUG logs / Sentry breadcrumbs
+        # don't leak bitcoind RPC passwords, API passwords, DSNs, or auth cookies.
         custom_config = {
-            k: ("***" if any(s in k.upper() for s in secret_substrings) and v else v)
+            k: _redact_config_value(k, v)
             for k, v in sorted(config.__dict__.items())
             if not k.startswith("__") and not k.startswith("DEFAULT_")
         }

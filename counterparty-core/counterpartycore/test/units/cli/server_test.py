@@ -262,3 +262,26 @@ def test_show_params(monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert "TEST_PARAM: hello" in out
+
+
+@pytest.mark.parametrize(
+    ("key", "val", "expected"),
+    [
+        ("BACKEND_PASSWORD", "supersecret", "***"),
+        ("SENTRY_DSN", "https://public@o1.ingest.sentry.io/1", "***"),
+        (
+            "BACKEND_URL",
+            "http://rpcuser:p@ss:word/ab+cd==@bitcoind:8332",
+            "http://XXXXXXXX@bitcoind:8332",
+        ),
+        ("API_ROOT", "http://rpc:secret@0.0.0.0:34100", "http://XXXXXXXX@0.0.0.0:34100"),
+        (
+            "BOOTSTRAP_URL_BASE",
+            "https://bootstrap.counterparty.io",
+            "https://bootstrap.counterparty.io",
+        ),
+        ("API_PORT", 4000, 4000),
+    ],
+)
+def test_redact_config_value(key, val, expected):
+    assert server._redact_config_value(key, val) == expected
