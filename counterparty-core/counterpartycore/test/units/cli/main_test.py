@@ -200,6 +200,39 @@ def test_welcome_message_no_warning_when_custom_urls(preserve_config):
         assert len(warning_calls) == 0
 
 
+@pytest.mark.parametrize(
+    "password",
+    [
+        "plainpass",
+        "ab+cd/ef==",
+        "p@ss:word%20$1",
+        "has/slash@and:colon",
+    ],
+)
+def test_welcome_message_redacts_backend_password_special_chars(preserve_config, password):
+    """Verbose startup banner must never print BACKEND_PASSWORD even with URL-special chars."""
+    for attr, val in WELCOME_MSG_CONFIG_STUBS:
+        setattr(config, attr, val)
+    config.VERBOSE = 1
+    config.ELECTRS_URLS_IS_DEFAULT = False
+    config.BACKEND_SSL = False
+    config.BACKEND_USER = "rpcuser"
+    config.BACKEND_PASSWORD = password
+    config.BACKEND_CONNECT = "bitcoind.internal"
+    config.BACKEND_PORT = 8332
+    config.BACKEND_URL = f"http://rpcuser:{password}@bitcoind.internal:8332"
+    config.API_USER = None
+    config.API_PASSWORD = None
+    config.API_HOST = "127.0.0.1"
+    config.API_PORT = 4000
+
+    with mock.patch("counterpartycore.lib.cli.main.cprint") as mock_cprint:
+        main.welcome_message("start", "server.conf")
+        rendered = "\n".join(str(c.args[0]) for c in mock_cprint.call_args_list if c.args)
+        assert password not in rendered
+        assert "Bitcoin Core: http://rpcuser:*****@bitcoind.internal:8332" in rendered
+
+
 INITIALISE_DEFAULTS = {
     "backend_password": "rpc",
     "backend_connect": "localhost",

@@ -2,7 +2,6 @@ import argparse
 import logging
 import os
 import sys
-from urllib.parse import quote_plus as urlencode
 
 from termcolor import cprint
 
@@ -549,9 +548,12 @@ def welcome_message(action, server_configfile):
     cprint(f"Rust Fetcher Database: {config.FETCHER_DB}", "light_grey")
 
     if config.VERBOSE:
-        pass_str = f":{urlencode(config.BACKEND_PASSWORD)}@"
-        cleaned_backend_url = config.BACKEND_URL.replace(pass_str, ":*****@")
-        cprint(f"Bitcoin Core: {cleaned_backend_url}", "light_grey")
+        scheme = "https" if getattr(config, "BACKEND_SSL", False) else "http"
+        backend_url = f"{scheme}://"
+        if getattr(config, "BACKEND_USER", None) and getattr(config, "BACKEND_PASSWORD", None):
+            backend_url += f"{config.BACKEND_USER}:*****@"
+        backend_url += f"{config.BACKEND_CONNECT}:{config.BACKEND_PORT}"
+        cprint(f"Bitcoin Core: {backend_url}", "light_grey")
 
         api_url = "http://"
         if config.API_USER and config.API_PASSWORD:

@@ -1321,3 +1321,17 @@ def test_is_witness_program_matches_rust_bitcoin(script_pub_key, expected):
     which is what `is_witness_program()` calls in `indexer/bitcoin_client.rs`."""
     assert script.is_witness_program(script_pub_key) is expected
     assert script.is_witness_program(script_pub_key.hex()) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://user:plain@localhost:8332", "http://XXXXXXXX@localhost:8332"),
+        ("https://user:ab+cd/ef==@localhost:8332", "https://XXXXXXXX@localhost:8332"),
+        ("http://user:p@ss:word%20$1@localhost:8332", "http://XXXXXXXX@localhost:8332"),
+        ("http://localhost:8332", "http://localhost:8332"),
+        ("no-scheme-url", "no-scheme-url"),
+    ],
+)
+def test_clean_url_for_log_redacts_special_chars(url, expected):
+    assert bitcoind.clean_url_for_log(url) == expected
