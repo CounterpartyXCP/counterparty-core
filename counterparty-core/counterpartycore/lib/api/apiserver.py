@@ -50,6 +50,10 @@ multiprocessing.set_start_method("spawn", force=True)
 logger = logging.getLogger(config.LOGGER_NAME)
 auth = HTTPBasicAuth()
 ACTIVE_ROUTES = route_activity.RouteActivity()
+UNCACHED_CHAIN_SUMMARY_ROUTES = {
+    "/v2/blocks/<int:block_index>",
+    "/v2/blocks/<int:block_index>/transactions/counts",
+}
 
 
 def get_openapi_filepath():
@@ -115,6 +119,8 @@ def api_root():
 
 
 def is_cachable(rule, route=None, result=None):
+    if rule in UNCACHED_CHAIN_SUMMARY_ROUTES:
+        return False
     if config.DISABLE_API_CACHE or request.method == "POST":
         return False
     for no_cachable in ["/compose/", "/mempool/", "healthz"]:
@@ -400,7 +406,7 @@ def execute_api_function(rule, route, function_args):
 
     with start_sentry_span(op="cache.get") as sentry_get_span:
         sentry_get_span.set_data("cache.key", cache_key)
-        if cache_key in BLOCK_CACHE:
+        if rule not in UNCACHED_CHAIN_SUMMARY_ROUTES and cache_key in BLOCK_CACHE:
             sentry_get_span.set_data("cache.hit", True)
             return BLOCK_CACHE[cache_key]  # already-enriched CachedResponse
         sentry_get_span.set_data("cache.hit", False)

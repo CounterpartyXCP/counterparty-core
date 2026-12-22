@@ -1476,6 +1476,60 @@ def test_api_cache_size_bounds_block_cache(apiv2_client, monkeypatch):
     assert not any("limit=1" in k for k in keys)
 
 
+@pytest.mark.parametrize("suffix", ("", "?verbose=false"))
+@pytest.mark.parametrize(
+    "rule, endpoint, old, new",
+    (
+        (
+            "/v2/blocks/<int:block_index>",
+            "/v2/blocks/330947",
+            {"block_index": 330947, "block_hash": "1" * 64},
+            {"block_index": 330947, "block_hash": "2" * 64},
+        ),
+        (
+            "/v2/blocks/<int:block_index>/transactions/counts",
+            "/v2/blocks/330947/transactions/counts",
+            [{"transaction_type": "send", "count": 1}],
+            [{"transaction_type": "send", "count": 2}],
+        ),
+    ),
+)
+def test_chain_summary_cache_cannot_hide_same_height_reorg(
+    apiv2_client, monkeypatch, rule, endpoint, old, new, suffix
+):
+    """A canonical URL or accepted query variant must read the current summary,
+    even with an old URL-only entry and no parser-height advancement."""
+    monkeypatch.setattr(config, "DISABLE_API_CACHE", False)
+    blockcache.reset_block_cache()
+    url = endpoint + suffix
+    payload = {"result": new}
+    calls = []
+
+    def read_summary(block_index, **_kwargs):
+        calls.append(block_index)
+        return payload["result"]
+
+    monkeypatch.setitem(ROUTES, rule, {**ROUTES[rule], "function": read_summary})
+    cache_key = f"http://localhost{url}"
+    stale = apiserver.CachedResponse(old, None, None)
+    blockcache.cache_insert(cache_key, stale, 1000, 100000)
+    try:
+        response = apiv2_client.get(url)
+        assert response.status_code == 200
+        assert response.json["result"] == new
+        assert response.headers["Cache-Control"] == "no-store"
+
+        # Change the underlying summary without advancing the parser tip.
+        payload["result"] = old
+        response = apiv2_client.get(url)
+        assert response.status_code == 200
+        assert response.json["result"] == old
+        assert calls == [330947, 330947]
+        assert apiserver.BLOCK_CACHE == {cache_key: stale}, "neither read nor replace stale cache"
+    finally:
+        blockcache.reset_block_cache()
+
+
 def test_limit_param_zero_rejected(apiv2_client):
     """A limit of 0 must be rejected with a clear error."""
     response = apiv2_client.get("/v2/transactions?limit=0")
