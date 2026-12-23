@@ -1,3 +1,4 @@
+import functools
 import inspect
 import json
 import os
@@ -21,6 +22,7 @@ from counterpartycore.lib.api.routes import ALL_ROUTES, ROUTES, get_routes
 from counterpartycore.lib.messages import dispense, dividend, sweep
 from counterpartycore.lib.parser import blocks
 from counterpartycore.lib.utils import hashcodec, helpers, protocolstatus
+from counterpartycore.lib.utils.database import LedgerDBConnectionPool
 from counterpartycore.test.mocks.counterpartydbs import ProtocolChangesDisabled
 
 
@@ -1565,58 +1567,156 @@ def test_api_cache_size_bounds_block_cache(apiv2_client, monkeypatch):
     assert not any("limit=1" in k for k in keys)
 
 
-@pytest.mark.parametrize("suffix", ("", "?verbose=false"))
-@pytest.mark.parametrize(
-    "rule, endpoint, old, new",
-    (
-        (
-            "/v2/blocks/<int:block_index>",
-            "/v2/blocks/330947",
-            {"block_index": 330947, "block_hash": "1" * 64},
-            {"block_index": 330947, "block_hash": "2" * 64},
-        ),
-        (
-            "/v2/blocks/<int:block_index>/transactions/counts",
-            "/v2/blocks/330947/transactions/counts",
-            [{"transaction_type": "send", "count": 1}],
-            [{"transaction_type": "send", "count": 2}],
-        ),
-    ),
-)
-def test_chain_summary_cache_cannot_hide_same_height_reorg(
-    apiv2_client, monkeypatch, rule, endpoint, old, new, suffix
-):
-    """A canonical URL or accepted query variant must read the current summary,
-    even with an old URL-only entry and no parser-height advancement."""
+BLOCK_HEIGHT_RULES = [
+    rule for rule in ALL_ROUTES if rule.startswith(apiserver.BLOCK_HEIGHT_RULE_PREFIX)
+]
+STATE_DB_BLOCK_HEIGHT_RULES = [
+    f"{apiserver.BLOCK_HEIGHT_RULE_PREFIX}/expirations",
+    f"{apiserver.BLOCK_HEIGHT_RULE_PREFIX}/fairminters",
+]
+LEDGER_DB_BLOCK_HEIGHT_RULES = [
+    rule for rule in BLOCK_HEIGHT_RULES if rule not in STATE_DB_BLOCK_HEIGHT_RULES
+]
+
+
+@pytest.fixture()
+def block_route_calls(apiv2_client, monkeypatch):
+    """Enable the API cache and count the calls reaching the function of a route."""
+    # The first test of a session inherits a pooled connection opened by `build_dbs`
+    # on a file it has since moved: it would not see what the test writes.
+    LedgerDBConnectionPool().close()
     monkeypatch.setattr(config, "DISABLE_API_CACHE", False)
     blockcache.reset_block_cache()
-    url = endpoint + suffix
-    payload = {"result": new}
     calls = []
 
-    def read_summary(block_index, **_kwargs):
-        calls.append(block_index)
-        return payload["result"]
+    def spy_on(rule):
+        function = ROUTES[rule]["function"]
 
-    monkeypatch.setitem(ROUTES, rule, {**ROUTES[rule], "function": read_summary})
-    cache_key = f"http://localhost{url}"
-    stale = apiserver.CachedResponse(old, None, None)
-    blockcache.cache_insert(cache_key, stale, 1000, 100000)
-    try:
+        @functools.wraps(function)  # keeps the signature `function_needs_db` reads
+        def spy(*args, **kwargs):
+            calls.append(rule)
+            return function(*args, **kwargs)
+
+        monkeypatch.setitem(ROUTES, rule, {**ROUTES[rule], "function": spy})
+        return calls
+
+    yield spy_on
+    blockcache.reset_block_cache()
+
+
+def block_height_url(rule, block_index):
+    return rule.replace("<int:block_index>", str(block_index)).replace("<event>", "BLOCK_PARSED")
+
+
+def set_last_block_parsed(monkeypatch, block_index):
+    monkeypatch.setattr(parsedevents, "get_last_block_parsed", lambda _state_db: block_index)
+
+
+def test_state_db_block_height_rules():
+    """The split the tests below rely on: which routes read which database."""
+    assert len(BLOCK_HEIGHT_RULES) == 20
+    for rule in BLOCK_HEIGHT_RULES:
+        expected = "state_db" if rule in STATE_DB_BLOCK_HEIGHT_RULES else "ledger_db"
+        assert apiserver.function_needs_db(ROUTES[rule]["function"]) == expected
+
+
+@pytest.mark.parametrize("suffix", ("", "?verbose=true"))
+@pytest.mark.parametrize("rule", LEDGER_DB_BLOCK_HEIGHT_RULES)
+def test_block_cache_follows_block_hash(
+    apiv2_client, ledger_db, current_block_index, monkeypatch, block_route_calls, rule, suffix
+):
+    """The contents of a block stay cached across the next blocks, until a
+    reorganization replaces that block at the same height."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index) + suffix
+
+    first = apiv2_client.get(url)
+    assert first.status_code == 200
+    assert first.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 1
+
+    set_last_block_parsed(monkeypatch, current_block_index + 10)
+    hit = apiv2_client.get(url)
+    assert hit.json == first.json
+    assert hit.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 1
+
+    ledger_db.execute(
+        "UPDATE blocks SET block_hash = ? WHERE block_index = ?",
+        (hashcodec.hash_to_db("f" * 64), current_block_index),
+    )
+    replaced = apiv2_client.get(url)
+    assert replaced.status_code == 200
+    assert len(calls) == 2
+    if rule == apiserver.BLOCK_HEIGHT_RULE_PREFIX:
+        assert first.json["result"]["block_hash"] != "f" * 64
+        assert replaced.json["result"]["block_hash"] == "f" * 64
+
+
+@pytest.mark.parametrize("rule", BLOCK_HEIGHT_RULES)
+def test_block_not_parsed_yet_is_not_cached(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """Polling the next block must not freeze the empty answer it gets before that
+    block is parsed, neither here nor in an HTTP cache."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index + 1)
+
+    for expected_calls in (1, 2):
         response = apiv2_client.get(url)
-        assert response.status_code == 200
-        assert response.json["result"] == new
+        if rule == apiserver.BLOCK_HEIGHT_RULE_PREFIX:
+            assert response.status_code == 404
+        else:
+            assert response.status_code == 200
+            assert response.json["result"] == []
         assert response.headers["Cache-Control"] == "no-store"
+        assert len(calls) == expected_calls
+    assert not blockcache.BLOCK_CACHE
 
-        # Change the underlying summary without advancing the parser tip.
-        payload["result"] = old
-        response = apiv2_client.get(url)
-        assert response.status_code == 200
-        assert response.json["result"] == old
-        assert calls == [330947, 330947]
-        assert apiserver.BLOCK_CACHE == {cache_key: stale}, "neither read nor replace stale cache"
-    finally:
-        blockcache.reset_block_cache()
+    if rule in LEDGER_DB_BLOCK_HEIGHT_RULES:
+        # known to the State DB only: the Ledger DB has rolled the block back
+        set_last_block_parsed(monkeypatch, current_block_index + 1)
+        assert apiv2_client.get(url).headers["Cache-Control"] == "no-store"
+        assert not blockcache.BLOCK_CACHE
+
+
+@pytest.mark.parametrize("rule", BLOCK_HEIGHT_RULES)
+def test_block_not_in_state_db_yet_is_not_cached(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """The State DB trails the Ledger DB: a response built in between may miss State
+    DB rows or details, so it must not outlive that window."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index)
+
+    set_last_block_parsed(monkeypatch, current_block_index - 1)
+    response = apiv2_client.get(url)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert not blockcache.BLOCK_CACHE
+
+    set_last_block_parsed(monkeypatch, current_block_index)
+    response = apiv2_client.get(url)
+    assert response.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 2
+    assert len(blockcache.BLOCK_CACHE) == 1
+
+
+@pytest.mark.parametrize("rule", STATE_DB_BLOCK_HEIGHT_RULES)
+def test_state_db_block_routes_are_cached_until_the_next_block(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """State DB rows of a past block can still change, e.g. a fairminter's status."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index)
+
+    apiv2_client.get(url)
+    apiv2_client.get(url)
+    assert len(calls) == 1
+
+    set_last_block_parsed(monkeypatch, current_block_index + 1)
+    apiv2_client.get(url)
+    assert len(calls) == 2
 
 
 def test_limit_param_zero_rejected(apiv2_client):

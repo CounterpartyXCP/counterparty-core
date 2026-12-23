@@ -50,10 +50,9 @@ multiprocessing.set_start_method("spawn", force=True)
 logger = logging.getLogger(config.LOGGER_NAME)
 auth = HTTPBasicAuth()
 ACTIVE_ROUTES = route_activity.RouteActivity()
-UNCACHED_CHAIN_SUMMARY_ROUTES = {
-    "/v2/blocks/<int:block_index>",
-    "/v2/blocks/<int:block_index>/transactions/counts",
-}
+
+# Routes that describe one block, addressed by its height (see `get_cache_key`).
+BLOCK_HEIGHT_RULE_PREFIX = "/v2/blocks/<int:block_index>"
 
 # /v2/bitcoin/ routes whose answer follows the node's mempool rather than the
 # last parsed block: the per-block cache would serve them stale until the
@@ -128,8 +127,6 @@ def api_root():
 
 
 def is_cachable(rule, route=None, result=None):
-    if rule in UNCACHED_CHAIN_SUMMARY_ROUTES:
-        return False
     if config.DISABLE_API_CACHE or request.method == "POST":
         return False
     for no_cachable in ["/compose/", "/mempool/", "healthz"]:
@@ -200,8 +197,8 @@ def set_sentry_api_response_context(http_code, error):
         )
 
 
-def set_cache_control_headers(response, http_code, result):
-    if http_code == 200 and result is not None:
+def set_cache_control_headers(response, http_code, result, no_store=False):
+    if http_code == 200 and result is not None and not no_store:
         url_rule = getattr(request, "url_rule", None)
         rule = str(url_rule.rule) if url_rule else request.path
         route = ROUTES.get(rule)
@@ -229,6 +226,7 @@ def return_result(
     start_time=None,
     query_args=None,
     protocol_info=None,
+    no_store=False,
 ):
     assert result is None or error is None
     status = protocol_info or protocolstatus.summary()
@@ -258,7 +256,7 @@ def return_result(
     response.headers["X-BITCOIN-HEIGHT"] = CurrentState().current_backend_height()
     response.headers["X-LEDGER-STATE"] = CurrentState().ledger_state()
     response.headers["Content-Type"] = "application/json"
-    set_cache_control_headers(response, http_code, result)
+    set_cache_control_headers(response, http_code, result, no_store=no_store)
     set_cors_headers(response)
 
     if http_code != 404:
@@ -410,23 +408,48 @@ def cache_response(uncached, response):
         cache_insert(uncached.cache_key, response, config.API_CACHE_SIZE, config.API_CACHE_MAX_ROWS)
 
 
-def execute_api_function(rule, route, function_args):
-    # cache everything for one block
+def get_cache_key(rule, needed_db, function_args):
+    """Return the BLOCK_CACHE key of the current request, or None when its
+    response must not be cached.
+
+    Responses are cached until the next parsed block, except for the Ledger DB
+    contents of one block, which outlive it: they only change if a reorganization
+    replaces the block, so they are keyed by its hash rather than by its height
+    alone. A block that is not parsed yet has no hash to key on, and caching its
+    empty lists would keep serving them once it is parsed.
+
+    State DB rows are not frozen with their block (e.g. a fairminter's status), so
+    the routes reading them are cached until the next block like any other."""
     with StateDBConnectionPool().connection() as state_db:
         current_block_index = parsedevents.get_last_block_parsed(state_db)
-    cache_key = f"{current_block_index}:{request.url}"
-    # except for blocks
-    if request.path.startswith("/v2/blocks/") and not request.path.startswith("/v2/blocks/last"):
-        cache_key = request.url
+
+    if rule.startswith(BLOCK_HEIGHT_RULE_PREFIX):
+        block_index = function_args["block_index"]
+        # The State DB trails the Ledger DB and feeds the verbose details, so wait
+        # for both of them to have parsed the block.
+        if block_index > current_block_index:
+            return None
+        if needed_db == "ledger_db":
+            with LedgerDBConnectionPool().connection() as ledger_db:
+                block = queries.get_block_by_height(ledger_db, block_index)
+            if block is None:
+                return None
+            return f"{block.result['block_hash']}:{request.url}"
+
+    return f"{current_block_index}:{request.url}"
+
+
+def execute_api_function(rule, route, function_args):
+    needed_db = function_needs_db(route["function"])
+    cache_key = get_cache_key(rule, needed_db, function_args)
 
     with start_sentry_span(op="cache.get") as sentry_get_span:
         sentry_get_span.set_data("cache.key", cache_key)
-        if rule not in UNCACHED_CHAIN_SUMMARY_ROUTES and cache_key in BLOCK_CACHE:
+        if cache_key in BLOCK_CACHE:
             sentry_get_span.set_data("cache.hit", True)
             return BLOCK_CACHE[cache_key]  # already-enriched CachedResponse
         sentry_get_span.set_data("cache.hit", False)
 
-    needed_db = function_needs_db(route["function"])
     if needed_db == "ledger_db":
         with LedgerDBConnectionPool().connection() as ledger_db:
             result = route["function"](ledger_db, **function_args)
@@ -447,7 +470,8 @@ def execute_api_function(rule, route, function_args):
 
     # Enrichment + caching happen in handle_route (outside the function-call try)
     # so an enrichment error still surfaces as 500, exactly as before.
-    return UncachedResult(result, cache_key, is_cachable(rule, route, result))
+    cachable = cache_key is not None and is_cachable(rule, route, result)
+    return UncachedResult(result, cache_key, cachable)
 
 
 def get_transaction_name(rule):
@@ -590,9 +614,11 @@ def handle_route(**kwargs):
         # On a cache hit `result` is the already-enriched CachedResponse. On a miss
         # it is an UncachedResult: enrich it HERE (outside the function-call try, so
         # an enrichment error still becomes a 500 as before), then cache it.
+        no_store = False
         if isinstance(result, UncachedResult):
             response = enrich_result(result.result)
             cache_response(result, response)
+            no_store = not result.cachable
         else:
             response = result
 
@@ -603,6 +629,7 @@ def handle_route(**kwargs):
             result_count=response.result_count,
             start_time=start_time,
             query_args=query_args,
+            no_store=no_store,
         )
     except exceptions.ApiRPCBudgetExceededError as e:
         # The request tripped the per-request backend RPC budget while enriching the
