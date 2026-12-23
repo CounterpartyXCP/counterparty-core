@@ -25,3 +25,24 @@
   there from its previous location, which is left in place.
 - Automatically disable telemetry, with a log message, when `backend-connect`
   uses a `.onion` address.
+
+## API
+
+- Stop serving `/v2/bitcoin/getmempoolinfo`, `/v2/bitcoin/addresses/utxos`,
+  `/v2/bitcoin/addresses/<address>/utxos` and
+  `/v2/bitcoin/addresses/<address>/transactions?unconfirmed=true` from the
+  per-block API cache. Their answers follow the node's mempool, so they could be
+  up to one block old: stale mempool info, outputs already spent in the mempool,
+  and missing unconfirmed outputs. They are now sent with
+  `Cache-Control: no-store`. Other `/v2/bitcoin/` routes stay cached.
+- Document the `address` path parameter of
+  `/v2/bitcoin/addresses/<address>/utxos` (description and example).
+
+## Reliability
+
+- Retry the blockchain watcher startup in a loop. With misconfigured ZMQ
+  notifications, the recursive retry crashed the server with `RecursionError`
+  after about 1,000 attempts (about 1.5 hours) instead of logging the real
+  error.
+- Stop the blockchain watcher from pinning a CPU core with `--no-mempool` by
+  idling 0.1 seconds per loop iteration.

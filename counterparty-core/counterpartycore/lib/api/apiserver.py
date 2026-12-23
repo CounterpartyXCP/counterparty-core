@@ -55,6 +55,15 @@ UNCACHED_CHAIN_SUMMARY_ROUTES = {
     "/v2/blocks/<int:block_index>/transactions/counts",
 }
 
+# /v2/bitcoin/ routes whose answer follows the node's mempool rather than the
+# last parsed block: the per-block cache would serve them stale until the
+# next block (up to ~10 minutes on mainnet).
+MEMPOOL_DEPENDENT_BITCOIN_RULES = {
+    "/v2/bitcoin/getmempoolinfo",
+    "/v2/bitcoin/addresses/utxos",
+    "/v2/bitcoin/addresses/<address>/utxos",
+}
+
 
 def get_openapi_filepath():
     packaged_spec = resources.files("counterpartycore").joinpath("openapi.json")
@@ -135,6 +144,12 @@ def is_cachable(rule, route=None, result=None):
     if request.path == "/v2/addresses/mempool":
         return False
     if "show_unconfirmed=true" in request.url:
+        return False
+    if rule in MEMPOOL_DEPENDENT_BITCOIN_RULES:
+        return False
+    if rule == "/v2/bitcoin/addresses/<address>/transactions" and request.args.get(
+        "unconfirmed", ""
+    ).lower() in ("true", "1"):
         return False
     return True
 
