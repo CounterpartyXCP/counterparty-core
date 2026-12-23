@@ -2,7 +2,9 @@ import configparser
 import os
 import unittest.mock as mock
 
+import bitcoin as bitcoinlib
 import pytest
+from bitcoinutils import setup as bitcoinutils_setup
 from counterpartycore.lib import cli, config, exceptions
 from counterpartycore.lib.cli import initialise, main, setup
 
@@ -13,8 +15,11 @@ def preserve_config():
     that call `initialise_config` directly. Without this, tests pollute the
     global config (DATABASE, DATA_DIR, NETWORK_NAME, ...) and break later
     tests relying on the regtest paths set up by the session-scoped
-    `build_dbs` fixture.
+    `build_dbs` fixture. `initialise_config` also selects the network of the
+    Bitcoin libraries, which later tests expect to be regtest.
     """
+    bitcoinutils_network = bitcoinutils_setup.get_network()
+    bitcoinlib_network = bitcoinlib.params.NAME
     snapshot = {k: v for k, v in vars(config).items() if not k.startswith("__")}
     snapshot_keys = set(snapshot.keys())
     yield
@@ -23,6 +28,8 @@ def preserve_config():
         delattr(config, key)
     for key, value in snapshot.items():
         setattr(config, key, value)
+    bitcoinutils_setup.setup(bitcoinutils_network)
+    bitcoinlib.SelectParams(bitcoinlib_network)
 
 
 def test_argparser_multiple_electrs_urls():
