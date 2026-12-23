@@ -2,8 +2,10 @@ import configparser
 import os
 import unittest.mock as mock
 
+import bitcoin as bitcoinlib
 import pytest
-from counterpartycore.lib import cli, config
+from bitcoinutils import setup as bitcoinutils_setup
+from counterpartycore.lib import cli, config, exceptions
 from counterpartycore.lib.cli import initialise, main, setup
 
 
@@ -13,8 +15,11 @@ def preserve_config():
     that call `initialise_config` directly. Without this, tests pollute the
     global config (DATABASE, DATA_DIR, NETWORK_NAME, ...) and break later
     tests relying on the regtest paths set up by the session-scoped
-    `build_dbs` fixture.
+    `build_dbs` fixture. `initialise_config` also selects the network of the
+    Bitcoin libraries, which later tests expect to be regtest.
     """
+    bitcoinutils_network = bitcoinutils_setup.get_network()
+    bitcoinlib_network = bitcoinlib.params.NAME
     snapshot = {k: v for k, v in vars(config).items() if not k.startswith("__")}
     snapshot_keys = set(snapshot.keys())
     yield
@@ -23,6 +28,8 @@ def preserve_config():
         delattr(config, key)
     for key, value in snapshot.items():
         setattr(config, key, value)
+    bitcoinutils_setup.setup(bitcoinutils_network)
+    bitcoinlib.SelectParams(bitcoinlib_network)
 
 
 def test_argparser_multiple_electrs_urls():
@@ -347,3 +354,97 @@ def test_initialise_config_onion_backend_disables_telemetry(
         call for call in mock_logger.info.call_args_list if "Telemetry disabled" in str(call)
     ]
     assert len(disabled_logs) == (1 if disabled else 0)
+
+
+def test_initialise_config_keeps_credentials_out_of_backend_url(tmp_path, preserve_config):
+    initialise.initialise_config(
+        backend_user="rpcuser",
+        backend_password="ab+cd/ef==",  # noqa: S106
+        backend_connect="bitcoind.internal",
+        backend_port=8332,
+        data_dir=str(tmp_path),
+        cache_dir=str(tmp_path),
+    )
+
+    assert config.BACKEND_URL == "http://bitcoind.internal:8332"
+    assert (config.BACKEND_USER, config.BACKEND_PASSWORD) == ("rpcuser", "ab+cd/ef==")
+
+
+def test_initialise_config_backend_cookie_file(tmp_path, preserve_config):
+    cookie_file = tmp_path / ".cookie"
+    cookie_file.write_text("__cookie__:c00kie", encoding="utf-8")
+
+    initialise.initialise_config(
+        backend_cookie_file=str(cookie_file),
+        data_dir=str(tmp_path),
+        cache_dir=str(tmp_path),
+        **INITIALISE_DEFAULTS,
+    )
+
+    assert config.BACKEND_URL == "http://localhost:8332"
+    assert (config.BACKEND_USER, config.BACKEND_PASSWORD) == ("__cookie__", "c00kie")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:s3/cret@electrs.internal",
+        "https://user:12/s3cret@electrs.internal",
+        "https://user:s3#cret@electrs.internal",
+        "https://user:s3?cret@electrs.internal",
+        "user:s3cret@electrs.internal",
+    ],
+)
+def test_initialise_config_refuses_ambiguous_electrs_url(tmp_path, preserve_config, url):
+    with pytest.raises(exceptions.ConfigurationError, match="Invalid Electrs URL") as error:
+        initialise.initialise_config(
+            electrs_url=[url],
+            data_dir=str(tmp_path),
+            cache_dir=str(tmp_path),
+            **INITIALISE_DEFAULTS,
+        )
+
+    assert "XXXXXXXX@electrs.internal" in str(error.value)
+    assert "cret" not in str(error.value)
+
+
+def test_initialise_config_electrs_url_with_at_sign_in_path(tmp_path, preserve_config):
+    """A raw `@` in the path is refused, with an error that says how to write it."""
+
+    def initialise_electrs(url):
+        initialise.initialise_config(
+            electrs_url=[url],
+            data_dir=str(tmp_path),
+            cache_dir=str(tmp_path),
+            **INITIALISE_DEFAULTS,
+        )
+
+    with pytest.raises(exceptions.ConfigurationError, match="any `@` in the path as `%40`"):
+        initialise_electrs("https://gateway.internal/@electrs/api")
+
+    initialise_electrs("https://gateway.internal/%40electrs/api")
+    assert config.ELECTRS_URLS == ["https://gateway.internal/%40electrs/api"]
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("plainpass", "plainpass"),
+        ("p@ss:word%20$1", "p@ss:word%20$1"),
+        ("ab%(x)s", "ab%(x)s"),
+        ("50%", "50%"),
+        # Accepted before: must keep the same meaning.
+        ("50%%", "50%"),
+        ("%(backend-user)s-pass", "rpcuser-pass"),
+    ],
+)
+def test_read_config_file_accepts_percent_signs(tmp_path, written, expected):
+    config_file = tmp_path / "server.conf"
+    config_file.write_text(
+        f"[Default]\nbackend-user = rpcuser\nbackend-password = {written}\t# help\n",
+        encoding="utf-8",
+    )
+
+    configfile = setup.read_config_file("server.conf", str(config_file))
+
+    assert configfile["Default"]["backend-password"] == expected

@@ -358,3 +358,50 @@ def test_verify_and_decompress_checks_hash_before_signature(monkeypatch):
     bootstrap.verify_and_decompress("snapshot.zst", "snapshot.sig", None, True)
 
     assert calls == [("hash", True), ("sig",), ("decompress",)]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://user:s3cret@mirror.internal/counterparty.db.v0.0.0.zst",
+            "Failed to download https://XXXXXXXX@mirror.internal/counterparty.db.v0.0.0.zst: "
+            "InvalidURL",
+        ),
+        (
+            "unknown://mirror.internal/counterparty.db.v0.0.0.zst",
+            "Failed to download unknown://mirror.internal/counterparty.db.v0.0.0.zst: "
+            "<urlopen error unknown url type: unknown>",
+        ),
+    ],
+)
+def test_download_error_hides_url_credentials(tmp_path, monkeypatch, capsys, url, expected):
+    monkeypatch.setattr("urllib.request.getproxies", dict)
+    monkeypatch.setattr("urllib.request._opener", None)
+
+    with pytest.raises(SystemExit):
+        bootstrap.download_bootstrap_files(str(tmp_path), bootstrap.generate_urls(url))
+
+    out = capsys.readouterr().out
+    assert expected in out
+    assert "s3cret" not in out
+
+
+def test_download_zst_hides_url_credentials(tmp_path, monkeypatch, capsys):
+    url = "ftp://user:s3cret@mirror.internal/counterparty.db.v0.0.0.zst"
+    requested = []
+
+    def urlretrieve(requested_url, filepath):
+        requested.append(requested_url)
+        with open(filepath, "wb") as f:
+            f.write(b"snapshot")
+
+    monkeypatch.setattr("urllib.request.urlretrieve", urlretrieve)
+
+    filepath = bootstrap.download_zst(str(tmp_path), url)
+
+    assert requested == [url]
+    assert filepath == str(tmp_path / "counterparty.db.v0.0.0.zst")
+    out = capsys.readouterr().out
+    assert "Downloaded ftp://XXXXXXXX@mirror.internal/counterparty.db.v0.0.0.zst" in out
+    assert "s3cret" not in out

@@ -115,6 +115,21 @@ def generate_server_config_file(server_config_args):
     return server_configfile
 
 
+class TolerantInterpolation(configparser.BasicInterpolation):
+    """Return a value as is when its `%` signs are not valid interpolation syntax.
+
+    A password may contain any character. The default interpolation refuses a bare
+    `%`, with an error that quotes the value. Values it accepts, such as `%%` for
+    `%`, keep the same meaning.
+    """
+
+    def before_get(self, parser, section, option, value, defaults):
+        try:
+            return super().before_get(parser, section, option, value, defaults)
+        except configparser.InterpolationError:
+            return value
+
+
 def read_config_file(default_config_file, config_file_path=None):
     if not config_file_path:
         config_dir = appdirs.user_config_dir(
@@ -125,7 +140,11 @@ def read_config_file(default_config_file, config_file_path=None):
         config_file_path = os.path.join(config_dir, default_config_file)
 
     logger.debug("Loading configuration file: `%s`", config_file_path)
-    configfile = configparser.ConfigParser(allow_no_value=True, inline_comment_prefixes=("#", ";"))
+    configfile = configparser.ConfigParser(
+        allow_no_value=True,
+        inline_comment_prefixes=("#", ";"),
+        interpolation=TolerantInterpolation(),
+    )
     with codecs.open(config_file_path, "r", encoding="utf8") as fp:
         configfile.read_file(fp)
 

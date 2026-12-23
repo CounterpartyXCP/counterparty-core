@@ -1,10 +1,51 @@
+import argparse
 import importlib
+import json
 import os
+import secrets
+import subprocess
+import sys
 from unittest import mock
 
 import pytest
+import sentry_sdk
 from counterpartycore.lib import config
 from counterpartycore.lib.monitors import sentry
+
+SENTRY_SCRIPT = """
+import functools, http.server, json, os, threading
+import requests, sentry_sdk
+from counterpartycore.lib.monitors import sentry, slack
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+class PrintTransport(sentry_sdk.transport.Transport):
+    def capture_envelope(self, envelope):
+        for item in envelope.items:
+            print(json.dumps(item.payload.json, default=str))
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}"
+os.environ["SLACK_HOOK"] = f"{url}/services/{os.environ['WEBHOOK_KEY']}"
+os.environ["SENTRY_SAMPLE_RATE"] = "1"
+
+sentry.before_send = lambda event, _hint: event
+sentry_sdk.init = functools.partial(sentry_sdk.init, transport=PrintTransport)
+sentry.init()
+
+assert slack.send_slack_message("message")
+requests.post(f"{url}/other-request", data="x", timeout=10)
+with sentry_sdk.start_transaction(name="transaction"):
+    sentry_sdk.capture_exception(ValueError("error"))
+"""
 
 
 @pytest.fixture
@@ -86,7 +127,7 @@ class TestSentryInit:
         mock_sentry_sdk.assert_called_once()
         mock_logger.assert_called_once_with(
             "Initializing Sentry with %s and sample rate of %s...",
-            "https://1234@sentry.io/1234",
+            "https://XXXXXXXX@sentry.io/1234",
             0.01,
         )
 
@@ -110,9 +151,68 @@ class TestSentryInit:
         assert call_args["traces_sample_rate"] == 0.5
         mock_logger.assert_called_once_with(
             "Initializing Sentry with %s and sample rate of %s...",
-            "https://1234@sentry.io/1234",
+            "https://XXXXXXXX@sentry.io/1234",
             0.5,
         )
+
+    def test_events_do_not_contain_local_variables(
+        self, reset_environment, mock_sentry_sdk, mock_logger
+    ):
+        """Stack frames hold credentials: they must be sent without their variables."""
+        os.environ["SENTRY_DSN"] = "https://1234@sentry.io/1234"
+        sentry.init()
+        options = mock_sentry_sdk.call_args[1] | {"before_send": None}
+
+        # Generated, because an event also contains the source code of each frame.
+        secret = secrets.token_hex()
+
+        def failing_rpc_call():
+            args = argparse.Namespace(backend_password=secret)
+            kwargs = {"auth": ("rpc", secret)}
+            raise ValueError(f"{len(vars(args))} {len(kwargs)}")
+
+        events = []
+
+        class RecordingTransport(sentry_sdk.transport.Transport):
+            def capture_envelope(self, envelope):
+                events.append(envelope.get_event())
+
+        client = sentry_sdk.Client(
+            **options, default_integrations=False, transport=RecordingTransport
+        )
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_client(client)
+            try:
+                failing_rpc_call()
+            except ValueError as error:
+                sentry_sdk.capture_exception(error)
+        client.close()
+
+        assert len(events) == 1
+        event = json.dumps(events[0], default=str)
+        assert "failing_rpc_call" in event
+        assert secret not in event
+
+    def test_default_integrations_do_not_send_secrets(self):
+        """Neither the command line nor the Slack webhook URL reaches Sentry.
+
+        This runs in another process because the default integrations of the SDK
+        patch the interpreter."""
+        secret = secrets.token_hex()
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", SENTRY_SCRIPT, "start", f"--backend-password={secret}"],
+            env=os.environ | {"SENTRY_DSN": "https://1234@sentry.io/1234", "WEBHOOK_KEY": secret},
+            cwd=os.path.dirname(os.path.dirname(config.__file__)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+
+        payloads = [json.loads(line) for line in result.stdout.splitlines()]
+        assert {payload.get("type", "event") for payload in payloads} == {"event", "transaction"}
+        assert "/other-request" in result.stdout
+        assert secret not in result.stdout
 
 
 class TestBeforeSend:

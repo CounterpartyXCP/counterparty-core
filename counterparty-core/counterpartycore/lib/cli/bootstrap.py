@@ -19,16 +19,29 @@ from termcolor import colored, cprint
 from counterpartycore.lib import config
 from counterpartycore.lib.cli.publickeys import PUBLIC_KEYS
 from counterpartycore.lib.cli.snapshothashes import SNAPSHOT_SHA256
+from counterpartycore.lib.utils import helpers
+
+
+def download_file(url, filepath):
+    """Download a file, keeping the credentials of the URL out of the error."""
+    try:
+        urllib.request.urlretrieve(url, filepath)  # nosec B310  # noqa: S310
+    except Exception as e:  # pylint: disable=broad-except
+        clean_url = helpers.clean_url_for_log(url)
+        # Some errors quote a part of the URL.
+        reason = e if clean_url == url else type(e).__name__
+        raise RuntimeError(f"Failed to download {clean_url}: {reason}") from None
 
 
 def download_zst(data_dir, zst_url):
-    print(f"Downloading {zst_url}...")
+    clean_url = helpers.clean_url_for_log(zst_url)
+    print(f"Downloading {clean_url}...")
     start_time = time.time()
     zst_filename = os.path.basename(zst_url)
     zst_filepath = os.path.join(data_dir, zst_filename)
-    urllib.request.urlretrieve(zst_url, zst_filepath)  # nosec B310  # noqa: S310
-    print(f"Downloaded {zst_url} in {time.time() - start_time:.2f}s")
-    assert os.path.exists(zst_filepath), f"Failed to download {zst_url}"
+    download_file(zst_url, zst_filepath)
+    print(f"Downloaded {clean_url} in {time.time() - start_time:.2f}s")
+    assert os.path.exists(zst_filepath), f"Failed to download {clean_url}"
     return zst_filepath
 
 
@@ -98,7 +111,7 @@ def verify_signature(public_key_data, signature_path, snapshot_path):
 def check_signature(filepath, sig_url):
     sig_filename = os.path.basename(sig_url)
     sig_filepath = os.path.join(tempfile.gettempdir(), sig_filename)
-    urllib.request.urlretrieve(sig_url, sig_filepath)  # nosec B310  # noqa: S310
+    download_file(sig_url, sig_filepath)
 
     print(f"Verifying signature for {filepath}...")
     start_time = time.time()
@@ -188,7 +201,7 @@ def download_bootstrap_files(data_dir, files, require_pinned_hash=False):
         try:
             zst_filepath = download_zst(data_dir, zst_url)
         except Exception as e:  # pylint: disable=broad-except
-            cprint(f"Failed to download {zst_url}: {e}", "red")
+            cprint(str(e), "red")
             for decompressor in decompressors:
                 decompressor.kill()
             sys.exit(1)

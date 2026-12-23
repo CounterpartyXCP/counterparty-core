@@ -333,20 +333,11 @@ def initialise_config(
         if config.BACKEND_COOKIE is not None:
             config.BACKEND_USER = "__cookie__"
             config.BACKEND_PASSWORD = config.BACKEND_COOKIE
-
-        config.BACKEND_URL = config.BACKEND_CONNECT + ":" + str(config.BACKEND_PORT)
     else:
         config.BACKEND_COOKIE = None
-        config.BACKEND_URL = (
-            config.BACKEND_USER
-            + ":"
-            + config.BACKEND_PASSWORD
-            + "@"
-            + config.BACKEND_CONNECT
-            + ":"
-            + str(config.BACKEND_PORT)
-        )
 
+    # The credentials are sent separately, see `bitcoind._rpc_auth()`.
+    config.BACKEND_URL = config.BACKEND_CONNECT + ":" + str(config.BACKEND_PORT)
     if config.BACKEND_SSL:
         config.BACKEND_URL = "https://" + config.BACKEND_URL
     else:
@@ -602,7 +593,15 @@ def initialise_config(
             electrs_url = [electrs_url]
         for url in electrs_url:
             if not helpers.is_url(url):
-                raise exceptions.ConfigurationError(f"Invalid Electrs URL: {url}")
+                raise exceptions.ConfigurationError(
+                    f"Invalid Electrs URL: {helpers.clean_url_for_log(url)}"
+                )
+            if helpers.has_unescaped_url_credentials(url):
+                raise exceptions.ConfigurationError(
+                    f"Invalid Electrs URL: {helpers.clean_url_for_log(url)} "
+                    "(percent-encode the special characters of the credentials, "
+                    "and write any `@` in the path as `%40`)"
+                )
         config.ELECTRS_URLS = electrs_url
         config.ELECTRS_URLS_IS_DEFAULT = False
     else:

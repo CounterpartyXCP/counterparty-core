@@ -9,7 +9,7 @@ import os
 import string
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 import pygit2
 from bitcoinutils.setup import setup
@@ -146,6 +146,44 @@ def is_url(url):
         return all([result.scheme, result.netloc])
     except ValueError:
         return False
+
+
+def clean_url_for_log(url):
+    """Mask the credentials of a URL, even when they are not percent-encoded."""
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        scheme, rest = "", url
+    userinfo, _, host_and_suffix = rest.rpartition("@")
+    if not userinfo:
+        return url
+    return f"{scheme}{separator}XXXXXXXX@{host_and_suffix}"
+
+
+def split_url_credentials(url):
+    """Return the URL without its credentials, and the credentials as a
+    `(user, password)` tuple, or `None` if it has none.
+
+    `requests` quotes the URL in its error messages, so credentials must be sent
+    with `auth=` rather than left in the URL. They are percent-decoded, as
+    `requests` does with the ones it finds in a URL.
+    """
+    parts = urlsplit(url)
+    userinfo, separator, host = parts.netloc.rpartition("@")
+    if not separator:
+        return url, None
+    user, _, password = userinfo.partition(":")
+    return urlunsplit(parts._replace(netloc=host)), (unquote(user), unquote(password))
+
+
+def has_unescaped_url_credentials(url):
+    """Whether the credentials of a URL may contain a raw `/`, `?` or `#`.
+
+    Such a character ends the host part early, so the rest of the password would
+    be requested, and quoted in error messages, as a path. This looks the same as
+    a path that contains an `@`, which must therefore be written `%40`.
+    """
+    parts = urlsplit(url)
+    return "@" in parts.path + parts.query + parts.fragment
 
 
 class ApiJsonEncoder(json.JSONEncoder):

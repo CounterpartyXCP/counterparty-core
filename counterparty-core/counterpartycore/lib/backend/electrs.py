@@ -6,6 +6,7 @@ from bitcoinutils.keys import PublicKey
 from ecdsa.ellipticcurve import MalformedPointError
 
 from counterpartycore.lib import config, exceptions
+from counterpartycore.lib.utils import helpers
 
 logger = logging.getLogger(config.LOGGER_NAME)
 
@@ -14,11 +15,13 @@ def electr_query(url):
     if not config.ELECTRS_URLS:
         raise exceptions.ElectrsError("Electrs server not configured")
     last_error = None
-    for base_url in config.ELECTRS_URLS:
+    for configured_url in config.ELECTRS_URLS:
+        # `requests` quotes the URL in its errors: keep the credentials out of it.
+        base_url, auth = helpers.split_url_credentials(configured_url)
         try:
             full_url = f"{base_url}/{url}"
             logger.debug("Querying Electrs: %s", full_url)
-            response = requests.get(full_url, timeout=10)
+            response = requests.get(full_url, auth=auth, timeout=10)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
