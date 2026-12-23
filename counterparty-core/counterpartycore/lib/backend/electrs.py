@@ -29,7 +29,7 @@ def electr_query(url):
     ) from last_error
 
 
-def get_utxos(address, unconfirmed: bool = False, unspent_tx_hash: str = None):
+def get_utxos(address: str, unconfirmed: bool = False, unspent_tx_hash: str = None):
     """
     Returns a list of unspent outputs for a specific address
     :param address: The address to search for (e.g. $ADDRESS_7)

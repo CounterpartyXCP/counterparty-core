@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from counterpartycore.lib import config, exceptions, ledger
@@ -298,6 +299,15 @@ def test_compose_attach_documents_destination_vout_as_int():
     # accepts an integer only.
     (arg,) = get_route_args("/v2/addresses/<address>/compose/attach", "destination_vout")
     assert arg["type"] == "int"
+
+
+def test_bitcoin_utxos_route_documents_address():
+    # prepare_route_args() skips unannotated arguments, so the route listed
+    # neither a description nor an example for its path parameter.
+    (arg,) = get_route_args("/v2/bitcoin/addresses/<address>/utxos", "address")
+    assert arg["type"] == "str"
+    assert arg["required"] is True
+    assert arg["description"].startswith("The address to search for")
 
 
 def test_routes_only_document_available_show_unconfirmed_args():
@@ -1411,6 +1421,83 @@ def dummy_function():
             False,
             True,
         ),
+        (
+            "bitcoin_getmempoolinfo",
+            "GET",
+            "/v2/bitcoin/getmempoolinfo",
+            "http://localhost/v2/bitcoin/getmempoolinfo",
+            "/v2/bitcoin/getmempoolinfo",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_utxos",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/utxos",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/utxos",
+            "/v2/bitcoin/addresses/<address>/utxos",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_addresses_utxos",
+            "GET",
+            "/v2/bitcoin/addresses/utxos",
+            "http://localhost/v2/bitcoin/addresses/utxos?addresses=bc1qtest",
+            "/v2/bitcoin/addresses/utxos",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_transactions_unconfirmed",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/transactions",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/transactions?unconfirmed=true",
+            "/v2/bitcoin/addresses/<address>/transactions",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_transactions_confirmed",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/transactions",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/transactions",
+            "/v2/bitcoin/addresses/<address>/transactions",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
+        (
+            "bitcoin_transaction",
+            "GET",
+            "/v2/bitcoin/transactions/abcd",
+            "http://localhost/v2/bitcoin/transactions/abcd",
+            "/v2/bitcoin/transactions/<tx_hash>",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
+        (
+            "bitcoin_estimatesmartfee",
+            "GET",
+            "/v2/bitcoin/estimatesmartfee",
+            "http://localhost/v2/bitcoin/estimatesmartfee",
+            "/v2/bitcoin/estimatesmartfee",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
     ],
 )
 def test_is_cachable(
@@ -1419,7 +1506,9 @@ def test_is_cachable(
     """Test is_cachable with various scenarios"""
     monkeypatch.setattr("counterpartycore.lib.config.DISABLE_API_CACHE", cache_disabled)
 
-    mock_request = Mock(method=method, path=path, url=url)
+    mock_request = Mock(
+        method=method, path=path, url=url, args=dict(parse_qsl(urlsplit(url).query))
+    )
     monkeypatch.setattr("counterpartycore.lib.api.apiserver.request", mock_request)
 
     actual = apiserver.is_cachable(rule, route=route, result=result)
