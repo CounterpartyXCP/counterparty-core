@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import time
@@ -107,21 +108,21 @@ def test_rpc_call(init_mock):
         bitcoind.rpc("return_none", [])
     assert (
         str(exc_info.value)
-        == "Cannot communicate with Bitcoin Core at `http://XXXXXXXX@localhost:18443`. (server is set to run on regtest, is backend?)"
+        == "Cannot communicate with Bitcoin Core at `http://localhost:18443`. (server is set to run on regtest, is backend?)"
     )
 
     with pytest.raises(exceptions.BitcoindRPCError) as exc_info:
         bitcoind.rpc("return_401", [])
     assert (
         str(exc_info.value)
-        == "Authorization error connecting to http://XXXXXXXX@localhost:18443: 401 Unauthorized"
+        == "Authorization error connecting to http://localhost:18443: 401 Unauthorized"
     )
 
     with pytest.raises(exceptions.BitcoindRPCError) as exc_info:
         bitcoind.rpc("return_500", [])
     assert (
         str(exc_info.value)
-        == "Cannot communicate with Bitcoin Core at `http://XXXXXXXX@localhost:18443`. (server is set to run on regtest, is backend?)"
+        == "Cannot communicate with Bitcoin Core at `http://localhost:18443`. (server is set to run on regtest, is backend?)"
     )
 
     result = bitcoind.rpc("return_batch_list", [])
@@ -174,7 +175,7 @@ def test_rpc_safe(init_mock):
         bitcoind.safe_rpc("return_none", [])
     assert (
         str(exc_info.value)
-        == "Cannot communicate with Bitcoin Core at `http://XXXXXXXX@localhost:18443`. (server is set to run on regtest, is backend?)"
+        == "Cannot communicate with Bitcoin Core at `http://localhost:18443`. (server is set to run on regtest, is backend?)"
     )
 
     with pytest.raises(exceptions.BitcoindRPCError, match="Unknown error"):
@@ -1335,3 +1336,31 @@ def test_is_witness_program_matches_rust_bitcoin(script_pub_key, expected):
 )
 def test_clean_url_for_log_redacts_special_chars(url, expected):
     assert bitcoind.clean_url_for_log(url) == expected
+
+
+@pytest.mark.parametrize("password", ["plainpass", "ab+cd/ef==", "p@ss:word", "ab%20cd", "a#b?c"])
+@pytest.mark.parametrize("call", [bitcoind.rpc_call, bitcoind.safe_rpc_payload])
+def test_rpc_password_sent_as_is_and_never_in_url(monkeypatch, call, password):
+    """The password reaches Bitcoin Core unchanged, whatever its characters, and
+    stays out of the URL that `requests` quotes in its error messages."""
+    sent = []
+
+    def send(_adapter, request, **_kwargs):
+        sent.append(request)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"result": 42, "error": null, "id": 0}'
+        return response
+
+    monkeypatch.setattr("requests.adapters.HTTPAdapter.send", send)
+    monkeypatch.setattr(config, "BACKEND_URL", "http://bitcoind.internal:8332")
+    monkeypatch.setattr(config, "BACKEND_USER", "rpcuser")
+    monkeypatch.setattr(config, "BACKEND_PASSWORD", password)
+
+    payload = {"method": "getblockcount", "params": [], "jsonrpc": "2.0", "id": 0}
+    assert call(payload) == 42
+
+    assert sent[0].url == "http://bitcoind.internal:8332/"
+    scheme, credentials = sent[0].headers["Authorization"].split(" ")
+    assert scheme == "Basic"
+    assert base64.b64decode(credentials).decode() == f"rpcuser:{password}"

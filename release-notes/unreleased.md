@@ -8,6 +8,20 @@
   password.
 - Mask the credentials embedded in URLs (`BACKEND_URL`, `API_ROOT` and `RPC`) in
   the configuration logged at debug level.
+- Send the Bitcoin Core RPC credentials separately from the backend URL, which
+  is quoted in error messages. A `backend-password` containing `/`, `?` or `#`
+  now works instead of failing with an error that shows it, and one containing
+  `%` is sent as written: do not percent-encode it.
+- Keep the credentials of an `electrs-url` out of error messages and logs.
+  Special characters in them must be percent-encoded: the server now refuses to
+  start with an ambiguous URL.
+- Mask passwords, cookies, tokens, keys and URL credentials in the output of
+  `counterparty-server show-params`, and URL credentials inside lists such as
+  `ELECTRS_URLS` in the configuration logged at debug level.
+- Stop logging the key of the Sentry DSN, and stop sending the local variables of
+  stack frames to Sentry, since they can contain credentials.
+- Accept a bare `%` in `server.conf` values. It stopped the server with an error
+  that quoted the value. `%%` is still read as `%`.
 
 ## Bootstrap
 

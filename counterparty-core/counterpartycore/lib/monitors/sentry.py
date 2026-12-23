@@ -5,7 +5,7 @@ import sentry_sdk
 
 from counterpartycore.lib import config
 from counterpartycore.lib.monitors.telemetry.collectors.base import TelemetryCollectorBase
-from counterpartycore.lib.utils import database
+from counterpartycore.lib.utils import database, helpers
 
 logger = logging.getLogger(config.LOGGER_NAME)
 
@@ -46,7 +46,11 @@ def init():
 
     sample_rate = float(os.environ.get("SENTRY_SAMPLE_RATE", "0.01"))
 
-    logger.info("Initializing Sentry with %s and sample rate of %s...", dsn, sample_rate)
+    logger.info(
+        "Initializing Sentry with %s and sample rate of %s...",
+        helpers.clean_url_for_log(dsn),
+        sample_rate,
+    )
 
     sentry_sdk.init(
         dsn=dsn,
@@ -55,4 +59,8 @@ def init():
         traces_sample_rate=sample_rate,
         before_send=before_send,
         before_send_transaction=before_send_transaction,
+        # The frames of a stack trace hold the RPC password (command-line
+        # arguments, `auth`, HTTP headers), which the default scrubber misses
+        # when it is nested in another object.
+        include_local_variables=False,
     )

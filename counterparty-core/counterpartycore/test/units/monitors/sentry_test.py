@@ -1,8 +1,12 @@
+import argparse
 import importlib
+import json
 import os
+import secrets
 from unittest import mock
 
 import pytest
+import sentry_sdk
 from counterpartycore.lib import config
 from counterpartycore.lib.monitors import sentry
 
@@ -86,7 +90,7 @@ class TestSentryInit:
         mock_sentry_sdk.assert_called_once()
         mock_logger.assert_called_once_with(
             "Initializing Sentry with %s and sample rate of %s...",
-            "https://1234@sentry.io/1234",
+            "https://XXXXXXXX@sentry.io/1234",
             0.01,
         )
 
@@ -110,9 +114,47 @@ class TestSentryInit:
         assert call_args["traces_sample_rate"] == 0.5
         mock_logger.assert_called_once_with(
             "Initializing Sentry with %s and sample rate of %s...",
-            "https://1234@sentry.io/1234",
+            "https://XXXXXXXX@sentry.io/1234",
             0.5,
         )
+
+    def test_events_do_not_contain_local_variables(
+        self, reset_environment, mock_sentry_sdk, mock_logger
+    ):
+        """Stack frames hold credentials: they must be sent without their variables."""
+        os.environ["SENTRY_DSN"] = "https://1234@sentry.io/1234"
+        sentry.init()
+        options = mock_sentry_sdk.call_args[1] | {"before_send": None}
+
+        # Generated, because an event also contains the source code of each frame.
+        secret = secrets.token_hex()
+
+        def failing_rpc_call():
+            args = argparse.Namespace(backend_password=secret)
+            kwargs = {"auth": ("rpc", secret)}
+            raise ValueError(f"{len(vars(args))} {len(kwargs)}")
+
+        events = []
+
+        class RecordingTransport(sentry_sdk.transport.Transport):
+            def capture_envelope(self, envelope):
+                events.append(envelope.get_event())
+
+        client = sentry_sdk.Client(
+            **options, default_integrations=False, transport=RecordingTransport
+        )
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_client(client)
+            try:
+                failing_rpc_call()
+            except ValueError as error:
+                sentry_sdk.capture_exception(error)
+        client.close()
+
+        assert len(events) == 1
+        event = json.dumps(events[0], default=str)
+        assert "failing_rpc_call" in event
+        assert secret not in event
 
 
 class TestBeforeSend:

@@ -37,8 +37,13 @@ _SECRET_CONFIG_SUBSTRINGS = ("PASSWORD", "SECRET", "COOKIE", "TOKEN", "KEY", "DS
 def _redact_config_value(key, val):
     if any(s in key.upper() for s in _SECRET_CONFIG_SUBSTRINGS) and val:
         return "***"
-    if isinstance(val, str) and "://" in val and "@" in val:
-        return backend.bitcoind.clean_url_for_log(val)
+    if isinstance(val, str) and "://" in val:
+        return helpers.clean_url_for_log(val)
+    if isinstance(val, dict):
+        return {k: _redact_config_value(str(k), v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        redacted = [_redact_config_value(key, v) for v in val]
+        return tuple(redacted) if isinstance(val, tuple) else redacted
     return val
 
 
@@ -496,7 +501,7 @@ def show_params():
     output = vars(config)
     for k in list(output.keys()):
         if k.isupper():
-            print(f"{k}: {output[k]}")
+            print(f"{k}: {_redact_config_value(k, output[k])}")
 
 
 def generate_move_random_hash(move):
