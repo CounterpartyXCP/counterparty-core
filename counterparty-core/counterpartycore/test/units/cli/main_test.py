@@ -408,6 +408,24 @@ def test_initialise_config_refuses_ambiguous_electrs_url(tmp_path, preserve_conf
     assert "cret" not in str(error.value)
 
 
+def test_initialise_config_electrs_url_with_at_sign_in_path(tmp_path, preserve_config):
+    """A raw `@` in the path is refused, with an error that says how to write it."""
+
+    def initialise_electrs(url):
+        initialise.initialise_config(
+            electrs_url=[url],
+            data_dir=str(tmp_path),
+            cache_dir=str(tmp_path),
+            **INITIALISE_DEFAULTS,
+        )
+
+    with pytest.raises(exceptions.ConfigurationError, match="any `@` in the path as `%40`"):
+        initialise_electrs("https://gateway.internal/@electrs/api")
+
+    initialise_electrs("https://gateway.internal/%40electrs/api")
+    assert config.ELECTRS_URLS == ["https://gateway.internal/%40electrs/api"]
+
+
 @pytest.mark.parametrize(
     ("written", "expected"),
     [

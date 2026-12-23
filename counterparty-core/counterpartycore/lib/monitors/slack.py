@@ -25,11 +25,16 @@ def send_slack_message(message):
     payload = {"text": final_message}
 
     # Send the POST request to the webhook
-    response = requests.post(
-        webhook_url,
-        json=payload,
-        timeout=10,
-    )
+    try:
+        response = requests.post(
+            webhook_url,
+            json=payload,
+            timeout=10,
+        )
+    except requests.exceptions.RequestException as e:
+        # The error quotes the webhook URL, which is a secret.
+        logger.error("Error sending message: %s", type(e).__name__)
+        return False
 
     # Check if the request was successful
     if response.status_code != 200:

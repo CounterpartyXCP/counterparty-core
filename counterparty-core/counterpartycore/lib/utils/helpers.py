@@ -176,10 +176,11 @@ def split_url_credentials(url):
 
 
 def has_unescaped_url_credentials(url):
-    """Whether the credentials of a URL contain a raw `/`, `?` or `#`.
+    """Whether the credentials of a URL may contain a raw `/`, `?` or `#`.
 
     Such a character ends the host part early, so the rest of the password would
-    be requested, and quoted in error messages, as a path.
+    be requested, and quoted in error messages, as a path. This looks the same as
+    a path that contains an `@`, which must therefore be written `%40`.
     """
     parts = urlsplit(url)
     return "@" in parts.path + parts.query + parts.fragment

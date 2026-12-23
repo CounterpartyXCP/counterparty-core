@@ -599,7 +599,8 @@ def initialise_config(
             if helpers.has_unescaped_url_credentials(url):
                 raise exceptions.ConfigurationError(
                     f"Invalid Electrs URL: {helpers.clean_url_for_log(url)} "
-                    "(special characters in the credentials must be percent-encoded)"
+                    "(percent-encode the special characters of the credentials, "
+                    "and write any `@` in the path as `%40`)"
                 )
         config.ELECTRS_URLS = electrs_url
         config.ELECTRS_URLS_IS_DEFAULT = False

@@ -3,12 +3,49 @@ import importlib
 import json
 import os
 import secrets
+import subprocess
+import sys
 from unittest import mock
 
 import pytest
 import sentry_sdk
 from counterpartycore.lib import config
 from counterpartycore.lib.monitors import sentry
+
+SENTRY_SCRIPT = """
+import functools, http.server, json, os, threading
+import requests, sentry_sdk
+from counterpartycore.lib.monitors import sentry, slack
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+class PrintTransport(sentry_sdk.transport.Transport):
+    def capture_envelope(self, envelope):
+        for item in envelope.items:
+            print(json.dumps(item.payload.json, default=str))
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}"
+os.environ["SLACK_HOOK"] = f"{url}/services/{os.environ['WEBHOOK_KEY']}"
+os.environ["SENTRY_SAMPLE_RATE"] = "1"
+
+sentry.before_send = lambda event, _hint: event
+sentry_sdk.init = functools.partial(sentry_sdk.init, transport=PrintTransport)
+sentry.init()
+
+assert slack.send_slack_message("message")
+requests.post(f"{url}/other-request", data="x", timeout=10)
+with sentry_sdk.start_transaction(name="transaction"):
+    sentry_sdk.capture_exception(ValueError("error"))
+"""
 
 
 @pytest.fixture
@@ -155,6 +192,27 @@ class TestSentryInit:
         event = json.dumps(events[0], default=str)
         assert "failing_rpc_call" in event
         assert secret not in event
+
+    def test_default_integrations_do_not_send_secrets(self):
+        """Neither the command line nor the Slack webhook URL reaches Sentry.
+
+        This runs in another process because the default integrations of the SDK
+        patch the interpreter."""
+        secret = secrets.token_hex()
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", SENTRY_SCRIPT, "start", f"--backend-password={secret}"],
+            env=os.environ | {"SENTRY_DSN": "https://1234@sentry.io/1234", "WEBHOOK_KEY": secret},
+            cwd=os.path.dirname(os.path.dirname(config.__file__)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+
+        payloads = [json.loads(line) for line in result.stdout.splitlines()]
+        assert {payload.get("type", "event") for payload in payloads} == {"event", "transaction"}
+        assert "/other-request" in result.stdout
+        assert secret not in result.stdout
 
 
 class TestBeforeSend:
