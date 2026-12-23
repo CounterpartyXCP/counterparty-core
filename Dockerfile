@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 
 # Build stage
-FROM alpine:3.18 as builder
+FROM alpine:3.23 AS builder
 
 # Install build dependencies
-RUN apk add --no-cache python3 py3-pip leveldb \
+RUN apk upgrade --no-cache && apk add --no-cache python3 py3-pip leveldb \
     python3-dev \
     musl-dev \
     openssl-dev \
@@ -65,7 +65,13 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
 COPY ./openapi.json /counterparty-core/openapi.json
 COPY ./counterparty-core /counterparty-core/counterparty-core
 WORKDIR /counterparty-core/counterparty-core
-RUN pip3 install .
+RUN pip3 install . && \
+    rm -rf /venv/lib/python*/site-packages/pip \
+           /venv/lib/python*/site-packages/pip-*.dist-info \
+           /venv/lib/python*/site-packages/maturin \
+           /venv/lib/python*/site-packages/maturin-*.dist-info \
+           /venv/bin/pip* \
+           /venv/bin/maturin
 
 # Get the last commit hash and store it in a environment variable
 COPY .git /counterparty-core/.git
@@ -73,15 +79,11 @@ RUN CURRENT_COMMIT=$(python3 -c "from counterpartycore.lib.utils import helpers;
     echo "export CURRENT_COMMIT=\"$CURRENT_COMMIT\"" > /commit_env.sh
 
 # Runtime stage
-FROM alpine:3.18
+FROM alpine:3.23
 
-# Install runtime dependencies and debugging utilities
-RUN apk add --no-cache python3 leveldb libstdc++ \
+# Install runtime dependencies
+RUN apk upgrade --no-cache && apk add --no-cache python3 leveldb libstdc++ \
     sqlite \
-    httpie \
-    busybox-extras \
-    netcat-openbsd \
-    htop \
     gnupg
 
 # Copy virtual environment from builder stage
