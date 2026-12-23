@@ -55,8 +55,6 @@ COPY ./counterparty-rs /counterparty-core/counterparty-rs
 
 # Build with maturin, using persistent cache for target dir
 ENV CARGO_TARGET_DIR=/cargo-target
-# librocksdb-sys 0.16 (RocksDB 8.10) omits <cstdint> in headers; GCC 15 requires it.
-ENV CXXFLAGS="-include cstdint"
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/cargo-target \
@@ -71,7 +69,9 @@ RUN pip3 install . && \
     rm -rf /venv/lib/python*/site-packages/pip \
            /venv/lib/python*/site-packages/pip-*.dist-info \
            /venv/lib/python*/site-packages/maturin \
-           /venv/lib/python*/site-packages/maturin-*.dist-info
+           /venv/lib/python*/site-packages/maturin-*.dist-info \
+           /venv/bin/pip* \
+           /venv/bin/maturin
 
 # Get the last commit hash and store it in a environment variable
 COPY .git /counterparty-core/.git

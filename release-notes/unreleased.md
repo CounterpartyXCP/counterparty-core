@@ -46,3 +46,12 @@
   error.
 - Stop the blockchain watcher from pinning a CPU core with `--no-mempool` by
   idling 0.1 seconds per loop iteration.
+
+## Codebase
+
+- Upgrade the Docker image from Alpine 3.18, which is end-of-life, to Alpine
+  3.23, and apply pending Alpine security updates when the image is built. The
+  image now runs Python 3.12 instead of 3.11.
+- Remove `httpie`, `busybox-extras` (`telnet`), `netcat-openbsd` and `htop`
+  from the Docker image, along with the build-only `pip` and `maturin`. The
+  BusyBox `nc`, `wget`, `ps` and `top` remain available for debugging.
