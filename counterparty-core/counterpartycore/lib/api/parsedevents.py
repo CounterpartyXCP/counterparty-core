@@ -41,7 +41,7 @@ logger = logging.getLogger(config.LOGGER_NAME)
 # is created by migration 0002 and dropping or renaming it makes these queries fail
 # outright instead of silently regressing to the slow plan.
 LAST_BLOCK_PARSED_SQL = """
-    SELECT block_index
+    SELECT block_index, event_hash
     FROM parsed_events INDEXED BY parsed_events_event_index_idx
     WHERE event = 'BLOCK_PARSED'
     ORDER BY event_index DESC
@@ -123,6 +123,17 @@ def get_last_block_parsed(state_db, no_cache=False):
     if parsed_event:
         return parsed_event["block_index"]
     return 0
+
+
+def get_last_block_parsed_event(state_db):
+    """The `block_index` and `event_hash` of the last block the State DB completed,
+    or None if there is none.
+
+    The hash identifies the branch, which the height alone does not: event hashes
+    are chained, and NEW_BLOCK carries the block hash, so two blocks competing for
+    the same height never share it, even when both are empty.
+    """
+    return fetch_one(state_db, LAST_BLOCK_PARSED_SQL)
 
 
 def get_last_block_touched(state_db):
