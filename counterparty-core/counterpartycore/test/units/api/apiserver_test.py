@@ -3,8 +3,8 @@ import json
 import os
 import threading
 import time
-from urllib.parse import parse_qsl, urlsplit
 from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from counterpartycore.lib import config, exceptions, ledger
