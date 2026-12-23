@@ -44,6 +44,10 @@
   `/v2/blocks/<block_index>/expirations`, `/v2/blocks/<block_index>/fairminters`
   and `/v2/blocks/<block_hash>` are cached until the next block, so a
   fairminter's status is no longer frozen at its first request.
+- Stop serving the responses cached until the next block, such as
+  `/v2/blocks/last`, after a reorganization that replaces the last block at the
+  same height. They were cached by block height, which does not change in that
+  case, so the orphaned block kept being served until the next one.
 - Document the `address` path parameter of
   `/v2/bitcoin/addresses/<address>/utxos` (description and example).
 

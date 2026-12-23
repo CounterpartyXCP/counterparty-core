@@ -22,7 +22,7 @@ from counterpartycore.lib.api.routes import ALL_ROUTES, ROUTES, get_routes
 from counterpartycore.lib.messages import dispense, dividend, sweep
 from counterpartycore.lib.parser import blocks
 from counterpartycore.lib.utils import hashcodec, helpers, protocolstatus
-from counterpartycore.lib.utils.database import LedgerDBConnectionPool
+from counterpartycore.lib.utils.database import LedgerDBConnectionPool, StateDBConnectionPool
 from counterpartycore.test.mocks.counterpartydbs import ProtocolChangesDisabled
 
 
@@ -1582,9 +1582,10 @@ LEDGER_DB_BLOCK_HEIGHT_RULES = [
 @pytest.fixture()
 def block_route_calls(apiv2_client, monkeypatch):
     """Enable the API cache and count the calls reaching the function of a route."""
-    # The first test of a session inherits a pooled connection opened by `build_dbs`
-    # on a file it has since moved: it would not see what the test writes.
+    # The first test of a session inherits pooled connections opened by `build_dbs`
+    # on files it has since moved: they would not see what the test writes.
     LedgerDBConnectionPool().close()
+    StateDBConnectionPool().close()
     monkeypatch.setattr(config, "DISABLE_API_CACHE", False)
     blockcache.reset_block_cache()
     calls = []
@@ -1609,7 +1610,8 @@ def block_height_url(rule, block_index):
 
 
 def set_last_block_parsed(monkeypatch, block_index):
-    monkeypatch.setattr(parsedevents, "get_last_block_parsed", lambda _state_db: block_index)
+    last_block = {"block_index": block_index, "event_hash": f"event hash of {block_index}"}
+    monkeypatch.setattr(parsedevents, "get_last_block_parsed_event", lambda _state_db: last_block)
 
 
 def test_state_db_block_height_rules():
@@ -1717,6 +1719,63 @@ def test_state_db_block_routes_are_cached_until_the_next_block(
     set_last_block_parsed(monkeypatch, current_block_index + 1)
     apiv2_client.get(url)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "/v2/blocks",
+        "/v2/blocks/last",
+        "/v2/blocks/<block_hash>",
+        "/v2/assets",
+        *STATE_DB_BLOCK_HEIGHT_RULES,
+    ],
+)
+def test_cache_does_not_survive_a_reorg_at_the_same_height(
+    apiv2_client, ledger_db, state_db, current_block_index, block_route_calls, rule
+):
+    """Replacing the last block by another one at the same height must invalidate
+    the responses cached until the next block."""
+    calls = block_route_calls(rule)
+    old_hash = queries.get_block_by_height(ledger_db, current_block_index).result["block_hash"]
+    new_hash = "f" * 64
+    url = block_height_url(rule, current_block_index).replace("<block_hash>", old_hash)
+
+    first = apiv2_client.get(url)
+    assert first.status_code == 200
+    assert apiv2_client.get(url).json == first.json
+    assert len(calls) == 1
+
+    last_block = parsedevents.get_last_block_parsed_event(state_db)
+    assert last_block["block_index"] == current_block_index
+    ledger_db.execute(
+        "UPDATE blocks SET block_hash = ? WHERE block_index = ?",
+        (hashcodec.hash_to_db(new_hash), current_block_index),
+    )
+    state_db.execute(
+        "UPDATE parsed_events SET event_hash = ? WHERE event_hash = ?",
+        (new_hash, last_block["event_hash"]),
+    )
+    assert parsedevents.get_last_block_parsed(state_db) == current_block_index
+
+    replaced = apiv2_client.get(url)
+    assert len(calls) == 2
+    if rule == "/v2/blocks/<block_hash>":
+        assert replaced.status_code == 404
+    elif rule == "/v2/blocks/last":
+        assert first.json["result"]["block_hash"] == old_hash
+        assert replaced.json["result"]["block_hash"] == new_hash
+    elif rule == "/v2/blocks":
+        assert replaced.json["result"][0]["block_hash"] == new_hash
+
+
+def test_nothing_is_cached_before_the_first_block(apiv2_client, monkeypatch, block_route_calls):
+    block_route_calls("/v2/blocks")
+    monkeypatch.setattr(parsedevents, "get_last_block_parsed_event", lambda _state_db: None)
+    response = apiv2_client.get("/v2/blocks")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert not blockcache.BLOCK_CACHE
 
 
 def test_limit_param_zero_rejected(apiv2_client):

@@ -412,22 +412,27 @@ def get_cache_key(rule, needed_db, function_args):
     """Return the BLOCK_CACHE key of the current request, or None when its
     response must not be cached.
 
-    Responses are cached until the next parsed block, except for the Ledger DB
-    contents of one block, which outlive it: they only change if a reorganization
-    replaces the block, so they are keyed by its hash rather than by its height
-    alone. A block that is not parsed yet has no hash to key on, and caching its
-    empty lists would keep serving them once it is parsed.
+    Responses are cached until the last parsed block changes. They are keyed by the
+    hash of its event rather than by its height, which a reorganization can leave
+    unchanged.
+
+    The Ledger DB contents of one block outlive the next ones: they only change if
+    a reorganization replaces that block, so they are keyed by its own hash. A block
+    that is not parsed yet has no hash to key on, and caching its empty lists would
+    keep serving them once it is parsed.
 
     State DB rows are not frozen with their block (e.g. a fairminter's status), so
     the routes reading them are cached until the next block like any other."""
     with StateDBConnectionPool().connection() as state_db:
-        current_block_index = parsedevents.get_last_block_parsed(state_db)
+        last_block = parsedevents.get_last_block_parsed_event(state_db)
+    if last_block is None:
+        return None
 
     if rule.startswith(BLOCK_HEIGHT_RULE_PREFIX):
         block_index = function_args["block_index"]
         # The State DB trails the Ledger DB and feeds the verbose details, so wait
         # for both of them to have parsed the block.
-        if block_index > current_block_index:
+        if block_index > last_block["block_index"]:
             return None
         if needed_db == "ledger_db":
             with LedgerDBConnectionPool().connection() as ledger_db:
@@ -436,7 +441,7 @@ def get_cache_key(rule, needed_db, function_args):
                 return None
             return f"{block.result['block_hash']}:{request.url}"
 
-    return f"{current_block_index}:{request.url}"
+    return f"{last_block['event_hash']}:{request.url}"
 
 
 def execute_api_function(rule, route, function_args):
