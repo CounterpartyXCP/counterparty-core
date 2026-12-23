@@ -3,7 +3,6 @@ import functools
 import json
 import logging
 import random
-import re
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -33,9 +32,6 @@ BLOCKS_CACHE = OrderedDict()
 BLOCKS_CACHE_MAX_SIZE = 1000
 TRANSACTIONS_CACHE = OrderedDict()
 TRANSACTIONS_CACHE_MAX_SIZE = 10000
-
-
-URL_USERNAMEPASS_REGEX = re.compile(".+://(.+)@")
 
 # os-backed RNG for retry-backoff jitter; avoids flagging the module-level
 # pseudo-random generator (Bandit B311) even though this is not security-sensitive.
@@ -108,11 +104,15 @@ def _account_rpc_calls(n):
 
 
 def clean_url_for_log(url):
-    m = URL_USERNAMEPASS_REGEX.match(url)
-    if m and m.group(1):
-        url = url.replace(m.group(1), "XXXXXXXX")
-
-    return url
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    if "@" not in rest:
+        return url
+    userinfo, host_and_suffix = rest.rsplit("@", 1)
+    if not userinfo:
+        return url
+    return f"{scheme}://XXXXXXXX@{host_and_suffix}"
 
 
 def _rpc_headers():

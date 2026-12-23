@@ -1,5 +1,14 @@
 # Unreleased
 
+## Security
+
+- Always mask the Bitcoin Core RPC password in the startup banner printed with
+  `-v`. A password containing characters such as `+`, `/`, `=`, `@`, `:` or `%`
+  was printed in clear. If such a banner was stored or shared, change the
+  password.
+- Mask the credentials embedded in URLs (`BACKEND_URL`, `API_ROOT` and `RPC`) in
+  the configuration logged at debug level.
+
 ## Bootstrap
 
 - Pin the SHA-256 digest of every published bootstrap snapshot in the source
