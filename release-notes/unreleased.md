@@ -97,3 +97,9 @@
 - Remove `httpie`, `busybox-extras` (`telnet`), `netcat-openbsd` and `htop`
   from the Docker image, along with the build-only `pip` and `maturin`. The
   BusyBox `nc`, `wget`, `ps` and `top` remain available for debugging.
+- Bump `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `serde` to 1.0.230 in `counterparty-rs` and
+  `counterparty-client`, and replace the yanked `serde` 1.0.229 and
+  `pin-project-lite` releases (now 0.2.19).
+- Bump `zbus` to 5.19.1 (RUSTSEC-2026-0724) in `counterparty-client`. The crate
+  is only built on Linux, for the system keyring.
