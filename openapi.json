@@ -31141,9 +31141,11 @@
                         "name": "address",
                         "in": "path",
                         "required": true,
+                        "description": "The address to search for",
                         "schema": {
                             "type": "string"
-                        }
+                        },
+                        "example": "bc1qpdmdn9span6u9evt3gl5xcn07un7kuuxtk3nl8"
                     }
                 ],
                 "responses": {

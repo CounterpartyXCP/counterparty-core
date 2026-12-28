@@ -262,3 +262,51 @@ def test_show_params(monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert "TEST_PARAM: hello" in out
+
+
+def test_show_params_masks_secrets(monkeypatch, capsys):
+    monkeypatch.setattr(config, "BACKEND_PASSWORD", "s3cret")
+    monkeypatch.setattr(config, "BACKEND_COOKIE", "s3cret", raising=False)
+    monkeypatch.setattr(config, "API_ROOT", "http://rpc:s3cret@localhost:4100", raising=False)
+    monkeypatch.setattr(config, "ELECTRS_URLS", ["https://user:s3cret@electrs.internal"])
+
+    server.show_params()
+
+    out = capsys.readouterr().out
+    assert "BACKEND_PASSWORD: ***" in out
+    assert "electrs.internal" in out
+    assert "s3cret" not in out
+
+
+@pytest.mark.parametrize(
+    ("key", "val", "expected"),
+    [
+        ("BACKEND_PASSWORD", "supersecret", "***"),
+        ("SENTRY_DSN", "https://public@o1.ingest.sentry.io/1", "***"),
+        (
+            "BACKEND_URL",
+            "http://rpcuser:p@ss:word/ab+cd==@bitcoind:8332",
+            "http://XXXXXXXX@bitcoind:8332",
+        ),
+        ("API_ROOT", "http://rpc:secret@0.0.0.0:34100", "http://XXXXXXXX@0.0.0.0:34100"),
+        (
+            "BOOTSTRAP_URL_BASE",
+            "https://bootstrap.counterparty.io",
+            "https://bootstrap.counterparty.io",
+        ),
+        ("API_PORT", 4000, 4000),
+        (
+            "ELECTRS_URLS",
+            ["https://user:secret@electrs.internal", "https://mempool.space/api"],
+            ["https://XXXXXXXX@electrs.internal", "https://mempool.space/api"],
+        ),
+        ("URLS", ("https://user:secret@host", 1), ("https://XXXXXXXX@host", 1)),
+        (
+            "SETTINGS",
+            {"password": "secret", "url": "https://user:secret@host", "port": 1},
+            {"password": "***", "url": "https://XXXXXXXX@host", "port": 1},
+        ),
+    ],
+)
+def test_redact_config_value(key, val, expected):
+    assert server._redact_config_value(key, val) == expected

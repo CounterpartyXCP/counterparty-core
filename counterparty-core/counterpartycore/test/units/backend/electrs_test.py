@@ -28,7 +28,9 @@ def test_electr_query_success(mock_requests_get):
 
     result = electrum_connector.electr_query("test/url")
 
-    mock_requests_get.assert_called_once_with("http://localhost:3000/test/url", timeout=10)
+    mock_requests_get.assert_called_once_with(
+        "http://localhost:3000/test/url", auth=None, timeout=10
+    )
     assert result == {"test": "data"}
 
     # Restore original URL
@@ -88,7 +90,7 @@ def test_electr_query_failover(mock_requests_get):
     result = electrum_connector.electr_query("test/url")
     assert result == {"test": "data"}
     assert mock_requests_get.call_count == 2
-    mock_requests_get.assert_called_with("http://second:3000/test/url", timeout=10)
+    mock_requests_get.assert_called_with("http://second:3000/test/url", auth=None, timeout=10)
 
     config.ELECTRS_URLS = previous_urls
 
@@ -805,3 +807,31 @@ def test_default_electrs_urls_signet():
     """Test signet default URL."""
     assert isinstance(config.DEFAULT_ELECTRS_URLS_SIGNET, list)
     assert "https://mempool.space/signet/api" in config.DEFAULT_ELECTRS_URLS_SIGNET
+
+
+def test_electr_query_never_exposes_url_credentials(monkeypatch):
+    """Neither the error nor the logs contain the credentials of the URL."""
+    sent = []
+
+    def send(_adapter, request, **_kwargs):
+        sent.append(request)
+        response = requests.Response()
+        response.status_code = 401
+        response.reason = "Unauthorized"
+        response.url = request.url
+        response.request = request
+        return response
+
+    monkeypatch.setattr("requests.adapters.HTTPAdapter.send", send)
+    monkeypatch.setattr(config, "ELECTRS_URLS", ["https://user:s3cr%2Ft@electrs.internal/api"])
+
+    with (
+        mock.patch.object(electrum_connector, "logger") as mock_logger,
+        pytest.raises(exceptions.ElectrsError, match="401 Client Error") as error,
+    ):
+        electrum_connector.electr_query("address/x/utxo")
+
+    assert sent[0].headers["Authorization"] == requests.auth._basic_auth_str("user", "s3cr/t")
+    for text in (str(error.value), str(mock_logger.mock_calls)):
+        assert "electrs.internal" in text
+        assert "s3cr" not in text

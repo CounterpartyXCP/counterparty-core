@@ -4,6 +4,7 @@ Tests for counterpartycore.lib.parser.follow module.
 
 import asyncio
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -222,6 +223,48 @@ def test_start_blockchain_watcher_zmq_error_retry(
         config.NO_MEMPOOL = original_no_mempool
 
 
+def test_start_blockchain_watcher_retries_without_recursion(
+    mock_backend_bitcoind, mock_current_state
+):
+    """Retrying more times than the recursion limit must not raise RecursionError"""
+    failures = sys.getrecursionlimit() + 10
+    call_count = [0]
+
+    def mock_get_zmq():
+        call_count[0] += 1
+        if call_count[0] <= failures:
+            raise exceptions.BitcoindZMQError("ZMQ error")
+        return [
+            {"type": "pubrawtx", "address": "tcp://127.0.0.1:28332"},
+            {"type": "pubhashtx", "address": "tcp://127.0.0.1:28332"},
+            {"type": "pubsequence", "address": "tcp://127.0.0.1:28332"},
+            {"type": "pubrawblock", "address": "tcp://127.0.0.1:28333"},
+        ]
+
+    mock_backend_bitcoind.get_zmq_notifications.side_effect = mock_get_zmq
+
+    original_backend_connect = config.BACKEND_CONNECT
+    original_no_mempool = config.NO_MEMPOOL
+    config.BACKEND_CONNECT = "127.0.0.1"
+    config.NO_MEMPOOL = True
+
+    db = mock.MagicMock()
+
+    try:
+        with mock.patch("counterpartycore.lib.monitors.sentry.init"):
+            with mock.patch("asyncio.new_event_loop"):
+                with mock.patch("asyncio.set_event_loop"):
+                    with mock.patch("counterpartycore.lib.parser.blocks.catch_up") as catch_up:
+                        with mock.patch("time.sleep"):
+                            watcher = follow.start_blockchain_watcher(db)
+                            assert watcher is not None
+                            assert call_count[0] == failures + 1
+                            assert catch_up.call_count == failures
+    finally:
+        config.BACKEND_CONNECT = original_backend_connect
+        config.NO_MEMPOOL = original_no_mempool
+
+
 # ============================================================================
 # Tests for BlockchainWatcher class
 # ============================================================================
@@ -277,6 +320,26 @@ class TestBlockchainWatcher:
         with mock.patch("counterpartycore.lib.parser.check.software_version") as fetch:
             asyncio.run(watcher.handle())
             fetch.assert_not_called()
+
+    def test_handle_idles_when_mempool_disabled(self, watcher_setup):
+        """With --no-mempool nothing in handle() blocks, so each tick must sleep"""
+        watcher, _db, _backend, _state = watcher_setup
+        now = time.time()
+        # Skip the throttled protocol and rawblock checks for this tick.
+        watcher.last_protocol_check_time = now
+        watcher.last_block_check_time = now
+        delays = []
+
+        async def fake_sleep(delay):
+            delays.append(delay)
+            watcher.stop_event.set()
+
+        with mock.patch.object(follow.asyncio, "sleep", fake_sleep):
+            asyncio.run(watcher.handle())
+
+        assert len(delays) == 1
+        assert delays[0] > 0
+        assert delays[0] == follow.NO_MEMPOOL_IDLE_SLEEP
 
     def test_handle_stops_cleanly_at_upgrade_boundary(self, watcher_setup, monkeypatch):
         watcher, _db, _backend, state = watcher_setup

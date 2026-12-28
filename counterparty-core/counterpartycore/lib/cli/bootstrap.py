@@ -1,5 +1,6 @@
 import getpass
 import glob
+import hashlib
 import io
 import os
 import shutil
@@ -17,16 +18,30 @@ from termcolor import colored, cprint
 
 from counterpartycore.lib import config
 from counterpartycore.lib.cli.publickeys import PUBLIC_KEYS
+from counterpartycore.lib.cli.snapshothashes import SNAPSHOT_SHA256
+from counterpartycore.lib.utils import helpers
+
+
+def download_file(url, filepath):
+    """Download a file, keeping the credentials of the URL out of the error."""
+    try:
+        urllib.request.urlretrieve(url, filepath)  # nosec B310  # noqa: S310
+    except Exception as e:  # pylint: disable=broad-except
+        clean_url = helpers.clean_url_for_log(url)
+        # Some errors quote a part of the URL.
+        reason = e if clean_url == url else type(e).__name__
+        raise RuntimeError(f"Failed to download {clean_url}: {reason}") from None
 
 
 def download_zst(data_dir, zst_url):
-    print(f"Downloading {zst_url}...")
+    clean_url = helpers.clean_url_for_log(zst_url)
+    print(f"Downloading {clean_url}...")
     start_time = time.time()
     zst_filename = os.path.basename(zst_url)
     zst_filepath = os.path.join(data_dir, zst_filename)
-    urllib.request.urlretrieve(zst_url, zst_filepath)  # nosec B310  # noqa: S310
-    print(f"Downloaded {zst_url} in {time.time() - start_time:.2f}s")
-    assert os.path.exists(zst_filepath), f"Failed to download {zst_url}"
+    download_file(zst_url, zst_filepath)
+    print(f"Downloaded {clean_url} in {time.time() - start_time:.2f}s")
+    assert os.path.exists(zst_filepath), f"Failed to download {clean_url}"
     return zst_filepath
 
 
@@ -96,7 +111,7 @@ def verify_signature(public_key_data, signature_path, snapshot_path):
 def check_signature(filepath, sig_url):
     sig_filename = os.path.basename(sig_url)
     sig_filepath = os.path.join(tempfile.gettempdir(), sig_filename)
-    urllib.request.urlretrieve(sig_url, sig_filepath)  # nosec B310  # noqa: S310
+    download_file(sig_url, sig_filepath)
 
     print(f"Verifying signature for {filepath}...")
     start_time = time.time()
@@ -114,8 +129,49 @@ def check_signature(filepath, sig_url):
         sys.exit(1)
 
 
-def verify_and_decompress(zst_filepath, sig_url, decompressors_state):
+def sha256_file(filepath):
+    digest = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_snapshot_hash(filepath, require_pinned_hash=False):
+    """Check a downloaded snapshot against its SHA-256 digest pinned in the source.
+
+    A snapshot whose file name is not in `SNAPSHOT_SHA256` is rejected when
+    `require_pinned_hash` is set (default snapshots) and otherwise relies on its
+    signature only (`--bootstrap-url`)."""
+    filename = os.path.basename(filepath)
+    expected_digest = SNAPSHOT_SHA256.get(filename)
+    if expected_digest is None:
+        if require_pinned_hash:
+            print(f"{filepath} has no pinned SHA-256 digest, deleting...")
+            os.remove(filepath)
+            sys.exit(1)
+        cprint(
+            f"{filepath} has no pinned SHA-256 digest, relying on its signature only.",
+            "yellow",
+        )
+        return
+
+    print(f"Verifying SHA-256 digest for {filepath}...")
+    start_time = time.time()
+    digest = sha256_file(filepath)
+    if digest != expected_digest:
+        print(
+            f"{filepath} does not match its pinned SHA-256 digest "
+            f"(expected {expected_digest}, got {digest}), deleting..."
+        )
+        os.remove(filepath)
+        sys.exit(1)
+    print(f"Verified SHA-256 digest for {filepath} in {time.time() - start_time:.2f}s")
+
+
+def verify_and_decompress(zst_filepath, sig_url, decompressors_state, require_pinned_hash=False):
     try:
+        check_snapshot_hash(zst_filepath, require_pinned_hash)
         check_signature(zst_filepath, sig_url)
         decompress_zst(zst_filepath)
     except Exception as e:  # pylint: disable=broad-except
@@ -137,7 +193,7 @@ def clean_data_dir(data_dir):
         os.remove(file)
 
 
-def download_bootstrap_files(data_dir, files):
+def download_bootstrap_files(data_dir, files, require_pinned_hash=False):
     decompressors = []
     decompressors_state = Value("i", 0)
     for zst_url, sig_url in files:
@@ -145,14 +201,14 @@ def download_bootstrap_files(data_dir, files):
         try:
             zst_filepath = download_zst(data_dir, zst_url)
         except Exception as e:  # pylint: disable=broad-except
-            cprint(f"Failed to download {zst_url}: {e}", "red")
+            cprint(str(e), "red")
             for decompressor in decompressors:
                 decompressor.kill()
             sys.exit(1)
 
         decompressor = Process(
             target=verify_and_decompress,
-            args=(zst_filepath, sig_url, decompressors_state),
+            args=(zst_filepath, sig_url, decompressors_state, require_pinned_hash),
         )
         decompressor.start()
         decompressors.append(decompressor)
@@ -232,7 +288,9 @@ def bootstrap(no_confirm=False, snapshot_url=None):
     else:
         files = generate_urls(snapshot_url)
 
-    download_bootstrap_files(config.DATA_DIR, files)
+    # The default snapshots must have a pinned digest; a custom URL may serve
+    # snapshots this release does not know about.
+    download_bootstrap_files(config.DATA_DIR, files, require_pinned_hash=snapshot_url is None)
 
     cprint(
         f"Databases have been successfully bootstrapped to {config.DATA_DIR} in {time.time() - start_time:.2f}s.",
@@ -360,15 +418,24 @@ def prepare_bootstrap(signing_key=None, version=None, compression_level=DEFAULT_
             zst_path = compress_db(db_path, version, compression_level)
             sig_path = sign_file(zst_path, signing_key)
             verify_prepared_signature(zst_path, sig_path)
-            prepared.append((zst_path, sig_path))
+            prepared.append((zst_path, sig_path, sha256_file(zst_path)))
 
     if not prepared:
         cprint("No database found to prepare.", "red")
         sys.exit(1)
 
     cprint(f"\nPrepared {len(prepared)} snapshot(s) in {time.time() - start_time:.2f}s:", "green")
-    for zst_path, sig_path in prepared:
+    for zst_path, sig_path, _digest in prepared:
         cprint(f"  {os.path.basename(zst_path)}  +  {os.path.basename(sig_path)}", "green")
+
+    cprint(
+        "\nAdd these digests to SNAPSHOT_SHA256 in counterpartycore/lib/cli/snapshothashes.py "
+        "when publishing the snapshots:",
+        "cyan",
+    )
+    print(f"    # {version}")
+    for zst_path, _sig_path, digest in prepared:
+        print(f'    "{os.path.basename(zst_path)}": "{digest}",')
 
 
 # --- Bootstrap signing key backup / restore (password-protected, portable) ---

@@ -333,20 +333,11 @@ def initialise_config(
         if config.BACKEND_COOKIE is not None:
             config.BACKEND_USER = "__cookie__"
             config.BACKEND_PASSWORD = config.BACKEND_COOKIE
-
-        config.BACKEND_URL = config.BACKEND_CONNECT + ":" + str(config.BACKEND_PORT)
     else:
         config.BACKEND_COOKIE = None
-        config.BACKEND_URL = (
-            config.BACKEND_USER
-            + ":"
-            + config.BACKEND_PASSWORD
-            + "@"
-            + config.BACKEND_CONNECT
-            + ":"
-            + str(config.BACKEND_PORT)
-        )
 
+    # The credentials are sent separately, see `bitcoind._rpc_auth()`.
+    config.BACKEND_URL = config.BACKEND_CONNECT + ":" + str(config.BACKEND_PORT)
     if config.BACKEND_SSL:
         config.BACKEND_URL = "https://" + config.BACKEND_URL
     else:
@@ -582,6 +573,13 @@ def initialise_config(
     config.NO_MEMPOOL = no_mempool
 
     config.NO_TELEMETRY = no_telemetry
+    # A node that reaches its backend over Tor should not reveal its IP address
+    # to the telemetry server over clearnet.
+    if not config.NO_TELEMETRY and config.BACKEND_CONNECT.strip().lower().rstrip(".").endswith(
+        ".onion"
+    ):
+        config.NO_TELEMETRY = True
+        logger.info("Telemetry disabled: `backend-connect` is a .onion address.")
 
     config.DB_CONNECTION_POOL_SIZE = db_connection_pool_size
     config.DB_MAX_CONNECTIONS = db_max_connections
@@ -595,7 +593,15 @@ def initialise_config(
             electrs_url = [electrs_url]
         for url in electrs_url:
             if not helpers.is_url(url):
-                raise exceptions.ConfigurationError(f"Invalid Electrs URL: {url}")
+                raise exceptions.ConfigurationError(
+                    f"Invalid Electrs URL: {helpers.clean_url_for_log(url)}"
+                )
+            if helpers.has_unescaped_url_credentials(url):
+                raise exceptions.ConfigurationError(
+                    f"Invalid Electrs URL: {helpers.clean_url_for_log(url)} "
+                    "(percent-encode the special characters of the credentials, "
+                    "and write any `@` in the path as `%40`)"
+                )
         config.ELECTRS_URLS = electrs_url
         config.ELECTRS_URLS_IS_DEFAULT = False
     else:

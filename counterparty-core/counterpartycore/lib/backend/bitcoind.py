@@ -3,7 +3,6 @@ import functools
 import json
 import logging
 import random
-import re
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -26,6 +25,7 @@ from counterpartycore.lib import config, exceptions
 from counterpartycore.lib.ledger.currentstate import CurrentState
 from counterpartycore.lib.parser import deserialize, p2sh, protocol, utxosinfo
 from counterpartycore.lib.utils import multisig, script
+from counterpartycore.lib.utils.helpers import clean_url_for_log
 
 logger = logging.getLogger(config.LOGGER_NAME)
 
@@ -33,9 +33,6 @@ BLOCKS_CACHE = OrderedDict()
 BLOCKS_CACHE_MAX_SIZE = 1000
 TRANSACTIONS_CACHE = OrderedDict()
 TRANSACTIONS_CACHE_MAX_SIZE = 10000
-
-
-URL_USERNAMEPASS_REGEX = re.compile(".+://(.+)@")
 
 # os-backed RNG for retry-backoff jitter; avoids flagging the module-level
 # pseudo-random generator (Bandit B311) even though this is not security-sensitive.
@@ -107,14 +104,6 @@ def _account_rpc_calls(n):
         )
 
 
-def clean_url_for_log(url):
-    m = URL_USERNAMEPASS_REGEX.match(url)
-    if m and m.group(1):
-        url = url.replace(m.group(1), "XXXXXXXX")
-
-    return url
-
-
 def _rpc_headers():
     # Always send JSON content-type; conditionally include the X-API-Key
     # header so the backend (e.g. Cloud Armor in front of bitcoind) can
@@ -126,6 +115,13 @@ def _rpc_headers():
     if api_key:
         headers["X-API-Key"] = api_key
     return headers
+
+
+def _rpc_auth():
+    # Never put these in `BACKEND_URL`: `requests` quotes the URL in its error
+    # messages, and does not parse one whose password contains `/`, `?` or `#`.
+    # With a cookie file, `initialise_config()` sets them from the cookie.
+    return (config.BACKEND_USER, config.BACKEND_PASSWORD)
 
 
 # for testing
@@ -244,7 +240,7 @@ def rpc_call(payload, retry=0):
                 headers=_rpc_headers(),
                 verify=(not config.BACKEND_SSL_NO_VERIFY),
                 timeout=request_timeout(),
-                auth=("__cookie__", config.BACKEND_COOKIE) if config.BACKEND_COOKIE else None,
+                auth=_rpc_auth(),
             )
 
             if response is None:  # noqa: E711
@@ -422,7 +418,7 @@ def safe_rpc_payload(payload):
             headers=_rpc_headers(),
             verify=(not config.BACKEND_SSL_NO_VERIFY),
             timeout=request_timeout(),
-            auth=("__cookie__", config.BACKEND_COOKIE) if config.BACKEND_COOKIE else None,
+            auth=_rpc_auth(),
         )
         if response is None:
             raise exceptions.BitcoindRPCError(

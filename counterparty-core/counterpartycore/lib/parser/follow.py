@@ -27,6 +27,8 @@ logger = logging.getLogger(config.LOGGER_NAME)
 
 MEMPOOL_BLOCK_MAX_SIZE = 100
 ZMQ_TIMEOUT = 3000
+# Seconds handle() idles per tick when --no-mempool leaves nothing to block on.
+NO_MEMPOOL_IDLE_SLEEP = 0.1
 
 NOTIFICATION_TYPES = ["pubrawtx", "pubhashtx", "pubsequence", "pubrawblock"]
 
@@ -68,15 +70,15 @@ def get_zmq_notifications_addresses():
 
 
 def start_blockchain_watcher(db):
-    try:
-        CurrentState().set_ledger_state(db, "Following")
-        return BlockchainWatcher(db)
-    except exceptions.BitcoindZMQError as e:
-        logger.error(e)
-        logger.warning("Sleeping 5 seconds, catching up again, then retrying...")
-        time.sleep(5)
-        blocks.catch_up(db)
-        return start_blockchain_watcher(db)
+    while True:
+        try:
+            CurrentState().set_ledger_state(db, "Following")
+            return BlockchainWatcher(db)
+        except exceptions.BitcoindZMQError as e:
+            logger.error(e)
+            logger.warning("Sleeping 5 seconds, catching up again, then retrying...")
+            time.sleep(5)
+            blocks.catch_up(db)
 
 
 class BlockchainWatcher:
@@ -436,7 +438,10 @@ class BlockchainWatcher:
                         late_since = None
 
                 # Yield control to the event loop to allow other tasks to run
-                await asyncio.sleep(0)
+                # With --no-mempool nothing above blocks (the sequence socket is
+                # not read and the rawblock recv is NOBLOCK), so idle briefly
+                # instead of spinning a CPU core.
+                await asyncio.sleep(NO_MEMPOOL_IDLE_SLEEP if config.NO_MEMPOOL else 0)
             except exceptions.VersionUpdateRequiredError as error:
                 self.upgrade_error = error
                 self.stop()

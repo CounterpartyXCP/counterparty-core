@@ -567,3 +567,21 @@ def test_extended_mime_types_valid_is_superset_of_textual_application():
     # accept (as "text") a type that `check_content` then flags as
     # "Invalid mime type" -- a self-inconsistent validation result.
     assert helpers.TEXTUAL_APPLICATION_MIME_TYPES.issubset(helpers.EXTENDED_MIME_TYPES_VALID)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://user:pass@host/api", ("https://host/api", ("user", "pass"))),
+        ("https://user:p%40ss%2Fword@host:3000", ("https://host:3000", ("user", "p@ss/word"))),
+        ("https://token@host/api", ("https://host/api", ("token", ""))),
+        ("https://host/api", ("https://host/api", None)),
+        ("https://host/p@th", ("https://host/p@th", None)),
+    ],
+)
+def test_split_url_credentials(url, expected):
+    assert helpers.split_url_credentials(url) == expected
+
+
+def test_clean_url_for_log_without_scheme():
+    assert helpers.clean_url_for_log("user:pa/ss@host:3000") == "XXXXXXXX@host:3000"

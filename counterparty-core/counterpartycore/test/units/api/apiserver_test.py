@@ -1,9 +1,11 @@
+import functools
 import inspect
 import json
 import os
 import threading
 import time
 from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from counterpartycore.lib import config, exceptions, ledger
@@ -20,6 +22,7 @@ from counterpartycore.lib.api.routes import ALL_ROUTES, ROUTES, get_routes
 from counterpartycore.lib.messages import dispense, dividend, sweep
 from counterpartycore.lib.parser import blocks
 from counterpartycore.lib.utils import hashcodec, helpers, protocolstatus
+from counterpartycore.lib.utils.database import LedgerDBConnectionPool, StateDBConnectionPool
 from counterpartycore.test.mocks.counterpartydbs import ProtocolChangesDisabled
 
 
@@ -298,6 +301,15 @@ def test_compose_attach_documents_destination_vout_as_int():
     # accepts an integer only.
     (arg,) = get_route_args("/v2/addresses/<address>/compose/attach", "destination_vout")
     assert arg["type"] == "int"
+
+
+def test_bitcoin_utxos_route_documents_address():
+    # prepare_route_args() skips unannotated arguments, so the route listed
+    # neither a description nor an example for its path parameter.
+    (arg,) = get_route_args("/v2/bitcoin/addresses/<address>/utxos", "address")
+    assert arg["type"] == "str"
+    assert arg["required"] is True
+    assert arg["description"].startswith("The address to search for")
 
 
 def test_routes_only_document_available_show_unconfirmed_args():
@@ -1411,6 +1423,83 @@ def dummy_function():
             False,
             True,
         ),
+        (
+            "bitcoin_getmempoolinfo",
+            "GET",
+            "/v2/bitcoin/getmempoolinfo",
+            "http://localhost/v2/bitcoin/getmempoolinfo",
+            "/v2/bitcoin/getmempoolinfo",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_utxos",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/utxos",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/utxos",
+            "/v2/bitcoin/addresses/<address>/utxos",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_addresses_utxos",
+            "GET",
+            "/v2/bitcoin/addresses/utxos",
+            "http://localhost/v2/bitcoin/addresses/utxos?addresses=bc1qtest",
+            "/v2/bitcoin/addresses/utxos",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_transactions_unconfirmed",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/transactions",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/transactions?unconfirmed=true",
+            "/v2/bitcoin/addresses/<address>/transactions",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            False,
+        ),
+        (
+            "bitcoin_address_transactions_confirmed",
+            "GET",
+            "/v2/bitcoin/addresses/bc1qtest/transactions",
+            "http://localhost/v2/bitcoin/addresses/bc1qtest/transactions",
+            "/v2/bitcoin/addresses/<address>/transactions",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
+        (
+            "bitcoin_transaction",
+            "GET",
+            "/v2/bitcoin/transactions/abcd",
+            "http://localhost/v2/bitcoin/transactions/abcd",
+            "/v2/bitcoin/transactions/<tx_hash>",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
+        (
+            "bitcoin_estimatesmartfee",
+            "GET",
+            "/v2/bitcoin/estimatesmartfee",
+            "http://localhost/v2/bitcoin/estimatesmartfee",
+            "/v2/bitcoin/estimatesmartfee",
+            {"function": dummy_function},
+            {"data": "test"},
+            False,
+            True,
+        ),
     ],
 )
 def test_is_cachable(
@@ -1419,7 +1508,9 @@ def test_is_cachable(
     """Test is_cachable with various scenarios"""
     monkeypatch.setattr("counterpartycore.lib.config.DISABLE_API_CACHE", cache_disabled)
 
-    mock_request = Mock(method=method, path=path, url=url)
+    mock_request = Mock(
+        method=method, path=path, url=url, args=dict(parse_qsl(urlsplit(url).query))
+    )
     monkeypatch.setattr("counterpartycore.lib.api.apiserver.request", mock_request)
 
     actual = apiserver.is_cachable(rule, route=route, result=result)
@@ -1474,6 +1565,217 @@ def test_api_cache_size_bounds_block_cache(apiv2_client, monkeypatch):
     assert any("limit=5" in k for k in keys)
     assert any("limit=4" in k for k in keys)
     assert not any("limit=1" in k for k in keys)
+
+
+BLOCK_HEIGHT_RULES = [
+    rule for rule in ALL_ROUTES if rule.startswith(apiserver.BLOCK_HEIGHT_RULE_PREFIX)
+]
+STATE_DB_BLOCK_HEIGHT_RULES = [
+    f"{apiserver.BLOCK_HEIGHT_RULE_PREFIX}/expirations",
+    f"{apiserver.BLOCK_HEIGHT_RULE_PREFIX}/fairminters",
+]
+LEDGER_DB_BLOCK_HEIGHT_RULES = [
+    rule for rule in BLOCK_HEIGHT_RULES if rule not in STATE_DB_BLOCK_HEIGHT_RULES
+]
+
+
+@pytest.fixture()
+def block_route_calls(apiv2_client, monkeypatch):
+    """Enable the API cache and count the calls reaching the function of a route."""
+    # The first test of a session inherits pooled connections opened by `build_dbs`
+    # on files it has since moved: they would not see what the test writes.
+    LedgerDBConnectionPool().close()
+    StateDBConnectionPool().close()
+    monkeypatch.setattr(config, "DISABLE_API_CACHE", False)
+    blockcache.reset_block_cache()
+    calls = []
+
+    def spy_on(rule):
+        function = ROUTES[rule]["function"]
+
+        @functools.wraps(function)  # keeps the signature `function_needs_db` reads
+        def spy(*args, **kwargs):
+            calls.append(rule)
+            return function(*args, **kwargs)
+
+        monkeypatch.setitem(ROUTES, rule, {**ROUTES[rule], "function": spy})
+        return calls
+
+    yield spy_on
+    blockcache.reset_block_cache()
+
+
+def block_height_url(rule, block_index):
+    return rule.replace("<int:block_index>", str(block_index)).replace("<event>", "BLOCK_PARSED")
+
+
+def set_last_block_parsed(monkeypatch, block_index):
+    last_block = {"block_index": block_index, "event_hash": f"event hash of {block_index}"}
+    monkeypatch.setattr(parsedevents, "get_last_block_parsed_event", lambda _state_db: last_block)
+
+
+def test_state_db_block_height_rules():
+    """The split the tests below rely on: which routes read which database."""
+    assert len(BLOCK_HEIGHT_RULES) == 20
+    for rule in BLOCK_HEIGHT_RULES:
+        expected = "state_db" if rule in STATE_DB_BLOCK_HEIGHT_RULES else "ledger_db"
+        assert apiserver.function_needs_db(ROUTES[rule]["function"]) == expected
+
+
+@pytest.mark.parametrize("suffix", ("", "?verbose=true"))
+@pytest.mark.parametrize("rule", LEDGER_DB_BLOCK_HEIGHT_RULES)
+def test_block_cache_follows_block_hash(
+    apiv2_client, ledger_db, current_block_index, monkeypatch, block_route_calls, rule, suffix
+):
+    """The contents of a block stay cached across the next blocks, until a
+    reorganization replaces that block at the same height."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index) + suffix
+
+    first = apiv2_client.get(url)
+    assert first.status_code == 200
+    assert first.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 1
+
+    set_last_block_parsed(monkeypatch, current_block_index + 10)
+    hit = apiv2_client.get(url)
+    assert hit.json == first.json
+    assert hit.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 1
+
+    ledger_db.execute(
+        "UPDATE blocks SET block_hash = ? WHERE block_index = ?",
+        (hashcodec.hash_to_db("f" * 64), current_block_index),
+    )
+    replaced = apiv2_client.get(url)
+    assert replaced.status_code == 200
+    assert len(calls) == 2
+    if rule == apiserver.BLOCK_HEIGHT_RULE_PREFIX:
+        assert first.json["result"]["block_hash"] != "f" * 64
+        assert replaced.json["result"]["block_hash"] == "f" * 64
+
+
+@pytest.mark.parametrize("rule", BLOCK_HEIGHT_RULES)
+def test_block_not_parsed_yet_is_not_cached(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """Polling the next block must not freeze the empty answer it gets before that
+    block is parsed, neither here nor in an HTTP cache."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index + 1)
+
+    for expected_calls in (1, 2):
+        response = apiv2_client.get(url)
+        if rule == apiserver.BLOCK_HEIGHT_RULE_PREFIX:
+            assert response.status_code == 404
+        else:
+            assert response.status_code == 200
+            assert response.json["result"] == []
+        assert response.headers["Cache-Control"] == "no-store"
+        assert len(calls) == expected_calls
+    assert not blockcache.BLOCK_CACHE
+
+    if rule in LEDGER_DB_BLOCK_HEIGHT_RULES:
+        # known to the State DB only: the Ledger DB has rolled the block back
+        set_last_block_parsed(monkeypatch, current_block_index + 1)
+        assert apiv2_client.get(url).headers["Cache-Control"] == "no-store"
+        assert not blockcache.BLOCK_CACHE
+
+
+@pytest.mark.parametrize("rule", BLOCK_HEIGHT_RULES)
+def test_block_not_in_state_db_yet_is_not_cached(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """The State DB trails the Ledger DB: a response built in between may miss State
+    DB rows or details, so it must not outlive that window."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index)
+
+    set_last_block_parsed(monkeypatch, current_block_index - 1)
+    response = apiv2_client.get(url)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert not blockcache.BLOCK_CACHE
+
+    set_last_block_parsed(monkeypatch, current_block_index)
+    response = apiv2_client.get(url)
+    assert response.headers["Cache-Control"] == "public, max-age=60"
+    assert len(calls) == 2
+    assert len(blockcache.BLOCK_CACHE) == 1
+
+
+@pytest.mark.parametrize("rule", STATE_DB_BLOCK_HEIGHT_RULES)
+def test_state_db_block_routes_are_cached_until_the_next_block(
+    apiv2_client, current_block_index, monkeypatch, block_route_calls, rule
+):
+    """State DB rows of a past block can still change, e.g. a fairminter's status."""
+    calls = block_route_calls(rule)
+    url = block_height_url(rule, current_block_index)
+
+    apiv2_client.get(url)
+    apiv2_client.get(url)
+    assert len(calls) == 1
+
+    set_last_block_parsed(monkeypatch, current_block_index + 1)
+    apiv2_client.get(url)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "/v2/blocks",
+        "/v2/blocks/last",
+        "/v2/blocks/<block_hash>",
+        "/v2/assets",
+        *STATE_DB_BLOCK_HEIGHT_RULES,
+    ],
+)
+def test_cache_does_not_survive_a_reorg_at_the_same_height(
+    apiv2_client, ledger_db, state_db, current_block_index, block_route_calls, rule
+):
+    """Replacing the last block by another one at the same height must invalidate
+    the responses cached until the next block."""
+    calls = block_route_calls(rule)
+    old_hash = queries.get_block_by_height(ledger_db, current_block_index).result["block_hash"]
+    new_hash = "f" * 64
+    url = block_height_url(rule, current_block_index).replace("<block_hash>", old_hash)
+
+    first = apiv2_client.get(url)
+    assert first.status_code == 200
+    assert apiv2_client.get(url).json == first.json
+    assert len(calls) == 1
+
+    last_block = parsedevents.get_last_block_parsed_event(state_db)
+    assert last_block["block_index"] == current_block_index
+    ledger_db.execute(
+        "UPDATE blocks SET block_hash = ? WHERE block_index = ?",
+        (hashcodec.hash_to_db(new_hash), current_block_index),
+    )
+    state_db.execute(
+        "UPDATE parsed_events SET event_hash = ? WHERE event_hash = ?",
+        (new_hash, last_block["event_hash"]),
+    )
+    assert parsedevents.get_last_block_parsed(state_db) == current_block_index
+
+    replaced = apiv2_client.get(url)
+    assert len(calls) == 2
+    if rule == "/v2/blocks/<block_hash>":
+        assert replaced.status_code == 404
+    elif rule == "/v2/blocks/last":
+        assert first.json["result"]["block_hash"] == old_hash
+        assert replaced.json["result"]["block_hash"] == new_hash
+    elif rule == "/v2/blocks":
+        assert replaced.json["result"][0]["block_hash"] == new_hash
+
+
+def test_nothing_is_cached_before_the_first_block(apiv2_client, monkeypatch, block_route_calls):
+    block_route_calls("/v2/blocks")
+    monkeypatch.setattr(parsedevents, "get_last_block_parsed_event", lambda _state_db: None)
+    response = apiv2_client.get("/v2/blocks")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert not blockcache.BLOCK_CACHE
 
 
 def test_limit_param_zero_rejected(apiv2_client):

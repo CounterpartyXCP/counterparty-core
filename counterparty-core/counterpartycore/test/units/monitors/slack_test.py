@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 # Import the slack module directly
 from counterpartycore.lib.monitors import slack
@@ -109,20 +110,21 @@ def test_send_slack_message_error(monkeypatch):
 
 
 def test_send_slack_message_network_error(monkeypatch):
-    """Test handling of network errors"""
-    monkeypatch.setenv("SLACK_HOOK", TEST_WEBHOOK_URL)
+    """A network error is logged without the webhook URL, and is not raised"""
+    monkeypatch.setenv("SLACK_HOOK", f"{TEST_WEBHOOK_URL}/services/s3cret")
     monkeypatch.setattr("counterpartycore.lib.utils.helpers.get_current_commit_hash", lambda: None)
 
-    with patch("counterpartycore.lib.monitors.slack.requests.post") as mock_post:
-        # Configure the mock to raise an exception
-        mock_post.side_effect = Exception("Connection error")
+    def send(_adapter, request, **_kwargs):
+        raise requests.exceptions.ConnectionError(f"Max retries exceeded with url: {request.url}")
 
-        # Call the function and expect the exception to be propagated
-        with pytest.raises(Exception) as excinfo:
-            slack.send_slack_message(TEST_MESSAGE)
+    monkeypatch.setattr("requests.adapters.HTTPAdapter.send", send)
 
-        # Check the error message
-        assert "Connection error" in str(excinfo.value)
+    with patch.object(slack, "logger") as mock_logger:
+        assert slack.send_slack_message(TEST_MESSAGE) is False
+
+    logged = str(mock_logger.mock_calls)
+    assert "ConnectionError" in logged
+    assert "s3cret" not in logged
 
 
 def test_send_slack_message_empty_message(monkeypatch):
