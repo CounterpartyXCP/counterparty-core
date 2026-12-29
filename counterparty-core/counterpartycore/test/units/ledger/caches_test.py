@@ -1,6 +1,9 @@
+import threading
+
+import pytest
 from counterpartycore.lib import config
-from counterpartycore.lib.ledger import caches, issuances
-from counterpartycore.lib.utils import hashcodec, helpers
+from counterpartycore.lib.ledger import balances, caches, issuances
+from counterpartycore.lib.utils import database, hashcodec, helpers
 
 
 def test_asset_cache(ledger_db, defaults):
@@ -746,3 +749,59 @@ def test_has_balance_does_not_cache_negative_db_results(ledger_db):
 
     # Should NOT be cached (to prevent unbounded memory growth)
     assert non_existent_utxo not in utxo_cache.utxos_with_balance
+
+
+def test_utxo_has_balance_uses_the_connection_of_the_caller(ledger_db):
+    """A cache miss must be read with the connection of the caller, not with the
+    one that created the singleton: an API thread that used the connection of
+    another thread while it was busy got a `ThreadingViolationError` (issue #3498)."""
+    utxo = ledger_db.execute(
+        "SELECT * FROM balances WHERE utxo_tx_hash IS NOT NULL AND quantity > 0 LIMIT 1"
+    ).fetchone()["utxo"]
+    unknown_utxo = f"{'00' * 32}:0"
+
+    first_db = database.get_db_connection(config.DATABASE, read_only=True)
+    utxo_cache = caches.UTXOBalancesCache(first_db)
+    # force cache misses
+    del utxo_cache.utxos_with_balance[utxo]
+
+    # keep the first connection busy in another thread, inside a query
+    busy, release = threading.Event(), threading.Event()
+
+    def wait_for_release():
+        busy.set()
+        release.wait(30)
+        return 1
+
+    first_db.create_scalar_function("wait_for_release", wait_for_release, 0)
+    thread = threading.Thread(
+        target=lambda: first_db.execute("SELECT wait_for_release()").fetchall(), daemon=True
+    )
+    thread.start()
+    try:
+        assert busy.wait(30)
+        assert balances.utxo_has_balance(ledger_db, utxo) is True
+        assert balances.utxo_has_balance(ledger_db, unknown_utxo) is False
+    finally:
+        release.set()
+        thread.join(30)
+        first_db.close()
+
+
+@pytest.mark.parametrize("same_connection", [True, False])
+def test_utxo_has_balance_only_caches_reads_of_its_own_connection(ledger_db, same_connection):
+    """The parser keeps caching the balances it finds in the database, but a read
+    with another connection, which may see an older state, does not fill its cache."""
+    utxo = ledger_db.execute(
+        "SELECT * FROM balances WHERE utxo_tx_hash IS NOT NULL AND quantity > 0 LIMIT 1"
+    ).fetchone()["utxo"]
+    utxo_cache = caches.UTXOBalancesCache(ledger_db)
+    del utxo_cache.utxos_with_balance[utxo]
+
+    other_db = database.get_db_connection(config.DATABASE, read_only=True)
+    try:
+        caller_db = ledger_db if same_connection else other_db
+        assert balances.utxo_has_balance(caller_db, utxo) is True
+    finally:
+        other_db.close()
+    assert (utxo in utxo_cache.utxos_with_balance) is same_connection

@@ -212,14 +212,23 @@ class UTXOBalancesCache(metaclass=helpers.SingletonMeta):
                 # add the destination if it's an attach
                 self.utxos_with_balance[destination] = True
 
-    def has_balance(self, utxo):
+    def has_balance(self, utxo, db=None):
+        """Return whether ``utxo`` has a balance, falling back to ``db`` on a cache miss.
+
+        ``db`` must be the connection of the caller: ``self.db`` belongs to the
+        thread that created the singleton, and an APSW connection cannot be used
+        by two threads at once (``ThreadingViolationError``).
+        """
+        if db is None:
+            db = self.db
+
         # Check cache first
         if utxo in self.utxos_with_balance:
             return self.utxos_with_balance[utxo]
 
         # Cache miss - query database. ``utxo`` is stored as the compact
         # ``(utxo_tx_hash, utxo_vout)`` pair; split the string to filter.
-        cursor = self.db.cursor()
+        cursor = db.cursor()
         utxo_tx_hash, utxo_vout = database.split_utxo(utxo)
         cursor.execute(
             "SELECT 1 FROM balances WHERE utxo_tx_hash = ? AND utxo_vout = ? AND quantity > 0 LIMIT 1",
@@ -229,7 +238,9 @@ class UTXOBalancesCache(metaclass=helpers.SingletonMeta):
 
         # Only cache positive results to avoid unbounded memory growth
         # (negative results from DB queries are not cached - they would accumulate indefinitely)
-        if result:
+        # Another connection may see an older state than the one this cache
+        # follows, so what it reads is not cached either.
+        if result and db is self.db:
             self.utxos_with_balance[utxo] = True
         return result
 

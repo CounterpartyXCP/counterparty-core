@@ -777,6 +777,49 @@ def test_get_pool_quote_withdraw(apiv2_client):
     assert "result" in response.json
 
 
+@pytest.mark.parametrize("pair", ["POOLASSETA/POOLASSETB", "POOLASSETB/POOLASSETA"])
+def test_verbose_pool_quote_withdraw(apiv2_client, pair):
+    """The withdraw quote has a `supply` but no `divisible`: `verbose=true` must
+    not fail with `KeyError: 'divisible'` (issue #3497)."""
+    url = f"/v2/pools/{pair}/quote/withdraw?quantity=1000000"
+    quote = apiv2_client.get(url).json["result"]
+
+    response = apiv2_client.get(f"{url}&verbose=true")
+    assert response.status_code == 200
+    result = response.json["result"]
+    assert {key: result[key] for key in quote} == quote
+    # LP tokens are always divisible
+    assert result["supply"] == 50_000_000
+    assert result["supply_normalized"] == "0.50000000"
+    # the reserves keep following the divisibility of their own asset
+    for side in ["a", "b"]:
+        assert result[f"asset_{side}_info"]["divisible"] is True
+        assert result[f"reserve_{side}_normalized"] == "0.50000000"
+
+
+def test_verbose_pool_quote_withdraw_zero_supply(apiv2_client, state_db):
+    """The "No LP tokens in circulation" quote also has a `supply` (issue #3497)."""
+    pool = apiv2_client.get("/v2/pools/POOLASSETA/POOLASSETB").json["result"]
+    state_db.execute("UPDATE assets_info SET supply = 0 WHERE asset = ?", (pool["lp_asset"],))
+
+    response = apiv2_client.get(
+        "/v2/pools/POOLASSETA/POOLASSETB/quote/withdraw?quantity=1000000&verbose=true"
+    )
+    assert response.status_code == 200
+    assert response.json["result"]["supply"] == 0
+    assert response.json["result"]["supply_normalized"] == "0.00000000"
+
+
+@pytest.mark.parametrize("quote", ["quote", "quote/deposit", "quote/withdraw"])
+@pytest.mark.parametrize(
+    "pair", ["POOLASSETA/POOLASSETB", "POOLASSETB/POOLASSETA", "XCP/DIVISIBLE", "XCP/NOTANASSET"]
+)
+def test_verbose_pool_quotes(apiv2_client, pair, quote):
+    """Every pool quote supports `verbose=true`, with and without a pool."""
+    response = apiv2_client.get(f"/v2/pools/{pair}/{quote}?quantity=1000000&verbose=true")
+    assert response.status_code == 200, response.json
+
+
 def test_compose_poolwithdraw_with_lp_asset(apiv2_client, defaults):
     """Test compose_poolwithdraw with lp_asset parameter instead of asset_a/asset_b."""
     address = defaults["addresses"][0]

@@ -280,8 +280,10 @@ def inject_normalized_quantities(result_list):
                 continue
 
             if field_name == "supply" and field_name in item:
+                # Assets carry their own `divisible`. The pool withdraw quote does
+                # not: its supply is in LP tokens, which are always divisible.
                 item = inject_normalized_quantity(
-                    item, field_name, {"divisible": item["divisible"]}
+                    item, field_name, {"divisible": item.get("divisible", True)}
                 )
                 continue
 

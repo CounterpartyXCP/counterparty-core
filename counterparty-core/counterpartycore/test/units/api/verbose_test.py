@@ -192,3 +192,25 @@ def test_clean_api_result_handles_dict():
     result = verbose.clean_api_result({"asset": "XCP", "quantity": 10})
     assert isinstance(result, dict)
     assert "asset" in result
+
+
+def test_inject_normalized_quantities_supply():
+    """`supply` follows `divisible`. Without it, it is a supply of LP tokens,
+    which are always divisible (issue #3497)."""
+    result = verbose.inject_normalized_quantities(
+        [
+            {"supply": 100, "divisible": True},
+            {"supply": 100, "divisible": False},
+            {
+                "supply": 100,
+                "reserve_a": 100,
+                "reserve_b": 100,
+                "asset_a_info": {"divisible": True},
+                "asset_b_info": {"divisible": False},
+            },
+        ]
+    )
+    divisible_100 = decimal.Decimal("0.000001")
+    assert [item["supply_normalized"] for item in result] == [divisible_100, "100", divisible_100]
+    assert result[2]["reserve_a_normalized"] == divisible_100
+    assert result[2]["reserve_b_normalized"] == "100"

@@ -72,6 +72,8 @@ Check the following before upgrading:
 - Fix stale `/v2/blocks/<block_index>` and `/v2/blocks/<block_index>/...` responses. They were cached by URL alone, so they could be served until they were evicted from the cache or the server restarted: empty lists for a block requested before it was parsed, and the contents of an orphaned block after a reorganization. They are now cached by block hash, and a block that is not parsed yet is not cached and is sent with `Cache-Control: no-store`. `/v2/blocks/<block_index>/expirations`, `/v2/blocks/<block_index>/fairminters` and `/v2/blocks/<block_hash>` are cached until the next block, so a fairminter's status is no longer frozen at its first request.
 - Stop serving the responses cached until the next block, such as `/v2/blocks/last`, after a reorganization that replaces the last block at the same height. They were cached by block height, which does not change in that case, so the orphaned block kept being served until the next one.
 - Document the `address` path parameter of `/v2/bitcoin/addresses/<address>/utxos` (description and example).
+- Fix `/v2/pools/<asset1>/<asset2>/quote/withdraw?verbose=true`, which failed with a 500 error (`KeyError: 'divisible'`) for any pool with liquidity. The quote now includes `supply_normalized` (#3497).
+- Fix intermittent 500 errors (`ThreadingViolationError`) on concurrent `/v2/transactions/info` requests. The UTXO balance lookup now uses the database connection of the request instead of one shared between threads (#3498).
 
 ## Reliability
 
