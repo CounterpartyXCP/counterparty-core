@@ -61,6 +61,7 @@ def validate(
         call_date = 0
     if call_price is None:
         call_price = 0.0
+    description_omitted = description is None
     if description is None:
         description = ""
     if divisible is None:
@@ -107,6 +108,7 @@ def validate(
         db, asset=asset, status="valid", first=True, current_block_index=block_index
     )
     reissued_asset_longname = None
+    content_locked = False
     if issuances:
         reissuance = True
         last_issuance = issuances[-1]
@@ -149,11 +151,23 @@ def validate(
             problems.append("locked asset and non‐zero quantity")
         if issuance_locked and reset:
             problems.append("cannot reset a locked asset")
-        if (
-            protocol.enabled("lockable_issuance_descriptions", block_index)
-            and last_issuance["description_locked"]
-        ):
-            if description is not None:
+        if protocol.enabled(
+            "lockable_issuance_descriptions", block_index
+        ) and ledger.issuances.is_description_locked(issuances, block_index):
+            if protocol.enabled("protocol_fixes_11_7_0", block_index):
+                # The description is left as it is when the issuance carries
+                # none (compose) or the current one: parse() gets the current
+                # one from unpack() for a message without a description, and
+                # some wallets send it back with every issuance.
+                if not description_omitted and description != last_issuance["description"]:
+                    problems.append("Cannot update a locked description")
+                # parse() keeps the MIME type of a description that does not
+                # change, so the one of the message is not checked.
+                content_locked = True
+            else:
+                # `description` is never None here (see above): until
+                # `protocol_fixes_11_7_0`, no issuance at all was valid once the
+                # description was locked, not even a transfer of ownership.
                 problems.append("Cannot update a locked description")
             if reset:
                 problems.append("Cannot reset issuance with locked description")
@@ -260,7 +274,11 @@ def validate(
     ):
         problems.append("integer overflow")
 
-    if protocol.enabled("taproot_support", block_index=block_index) and description is not None:
+    if (
+        protocol.enabled("taproot_support", block_index=block_index)
+        and description is not None
+        and not content_locked
+    ):
         problems += helpers.check_content(mime_type, description, block_index=block_index)
 
     return (
@@ -940,6 +958,17 @@ def unpack(db, message, message_type_id, block_index, return_dict=False):
     )
 
 
+def _kept_mime_type(db, asset, description, mime_type, block_index):
+    """The MIME type of an issuance: the current one of the asset when the
+    issuance does not change the description, whatever its message declares."""
+    issuances = ledger.issuances.get_issuances(
+        db, asset=asset, status="valid", first=True, current_block_index=block_index
+    )
+    if issuances and description == issuances[-1]["description"]:
+        return issuances[-1]["mime_type"] or "text/plain"
+    return mime_type
+
+
 def _get_last_description(db, asset, default, block_index):
     issuances = ledger.issuances.get_issuances(
         db, asset=asset, status="valid", first=True, current_block_index=block_index
@@ -1047,6 +1076,10 @@ def parse(db, tx, message, message_type_id):
                 owner_address = balances_result[0]["address"]
 
             if owner_address == tx["source"]:
+                if protocol.enabled("protocol_fixes_11_7_0", tx["block_index"]):
+                    mime_type = _kept_mime_type(
+                        db, asset, description, mime_type, tx["block_index"]
+                    )
                 if owner_balance > 0:
                     ledger.events.debit(
                         db,
@@ -1150,6 +1183,16 @@ def parse(db, tx, message, message_type_id):
                 asset_events.append("lock_description")
             elif description != last_description:
                 asset_events.append("change_description")
+
+        if (
+            status == "valid"
+            and reissuance
+            and protocol.enabled("protocol_fixes_11_7_0", tx["block_index"])
+        ):
+            # Before, a message without a description, or with LOCK or
+            # LOCK_DESCRIPTION for one, kept the description and reset its
+            # MIME type to text/plain.
+            mime_type = _kept_mime_type(db, asset, description, mime_type, tx["block_index"])
 
         if status == "valid" and not reissuance:
             # Add to table of assets.

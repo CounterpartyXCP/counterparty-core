@@ -385,6 +385,10 @@ def parse(db, tx, message):
                             "reset": False,
                             "asset_events": "transfer",
                         }
+                        if protocol.enabled("protocol_fixes_11_7_0", tx["block_index"]):
+                            # Without it the transfer keeps the description
+                            # and resets its MIME type to text/plain.
+                            bindings["mime_type"] = last_issuance["mime_type"] or "text/plain"
                         ledger.events.insert_record(db, "issuances", bindings, "ASSET_TRANSFER")
                         sweep_pos += 1
 

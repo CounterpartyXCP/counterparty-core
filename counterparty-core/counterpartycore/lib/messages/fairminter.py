@@ -167,9 +167,15 @@ def validate(
         if existing_asset["issuer"] != source:
             problems.append(f"Asset `{asset_name}` is not issued by `{source}`.")
         # check if description is locked
+        description_locked = existing_asset["description_locked"]
+        if protocol.enabled("protocol_fixes_11_7_0", block_index):
+            # The lock is permanent: it is not read from the latest issuance only.
+            description_locked = ledger.issuances.is_asset_description_locked(
+                db, existing_asset["asset"], block_index
+            )
         if (
             description != ""
-            and existing_asset["description_locked"]
+            and description_locked
             and existing_asset["description"] != description
         ):
             problems.append(f"Description of asset `{asset_name}` is locked.")
@@ -811,6 +817,14 @@ def parse(db, tx, message):
 
     if existing_asset and description == "":
         description = existing_asset["description"]
+    if (
+        existing_asset
+        and description == existing_asset["description"]
+        and protocol.enabled("protocol_fixes_11_7_0", tx["block_index"])
+    ):
+        # A fairminter that does not change the description of the asset does
+        # not change its MIME type either.
+        mime_type = existing_asset["mime_type"] or "text/plain"
 
     # insert into fairminters table
     bindings = {
