@@ -44,7 +44,7 @@ def get_balance(db, address, asset, raise_error_if_no_balance=False, return_list
 
 
 def utxo_has_balance(db, utxo):
-    return UTXOBalancesCache(db).has_balance(utxo)
+    return UTXOBalancesCache(db).has_balance(utxo, db)
 
 
 def get_address_balances(db, address: str):
