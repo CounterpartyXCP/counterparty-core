@@ -73,7 +73,7 @@ Check the following before upgrading:
 - Stop serving the responses cached until the next block, such as `/v2/blocks/last`, after a reorganization that replaces the last block at the same height. They were cached by block height, which does not change in that case, so the orphaned block kept being served until the next one.
 - Document the `address` path parameter of `/v2/bitcoin/addresses/<address>/utxos` (description and example).
 - Fix `/v2/pools/<asset1>/<asset2>/quote/withdraw?verbose=true`, which failed with a 500 error (`KeyError: 'divisible'`) for any pool with liquidity. The quote now includes `supply_normalized` (#3497).
-- Fix intermittent 500 errors (`ThreadingViolationError`) on concurrent `/v2/transactions/info` requests. The UTXO balance lookup now uses the database connection of the request instead of one shared between threads (#3498).
+- Fix intermittent 500 errors (`ThreadingViolationError`) on concurrent `/v2/transactions/info` requests. The UTXO balance lookup now uses the database connection of the request instead of one shared between threads (#3498). The asset lookup of the `pooldeposit` and `poolwithdraw` compose endpoints had the same problem.
 
 ## Reliability
 

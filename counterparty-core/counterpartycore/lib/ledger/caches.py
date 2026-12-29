@@ -66,14 +66,21 @@ class AssetCache(metaclass=helpers.SingletonMeta):
             len(self.assets),
         )
 
-    def get_asset(self, asset_name):
-        """Get asset info from cache, falling back to DB on cache miss."""
+    def get_asset(self, asset_name, db=None):
+        """Get asset info from cache, falling back to ``db`` on a cache miss.
+
+        ``db`` must be the connection of the caller, see
+        ``UTXOBalancesCache.has_balance()``.
+        """
+        if db is None:
+            db = self.db
+
         # Check cache first
         if asset_name in self.assets:
             return self.assets[asset_name]
 
         # Cache miss - query database
-        cursor = self.db.cursor()
+        cursor = db.cursor()
         name_field = "asset_longname" if "." in asset_name else "asset"
         sql = f"""
             SELECT * FROM issuances
@@ -88,13 +95,14 @@ class AssetCache(metaclass=helpers.SingletonMeta):
         bind_asset = (
             asset_name
             if name_field == "asset_longname"
-            else database.asset_index_from_name(self.db, asset_name)
+            else database.asset_index_from_name(db, asset_name)
         )
         cursor.execute(sql, (bind_asset,))
         result = cursor.fetchone()
 
-        if result:
-            # Cache the result for future lookups
+        if result and db is self.db:
+            # Cache the result for future lookups. Another connection may see an
+            # older issuance than the one this cache follows: do not cache it.
             self.assets[asset_name] = result
 
         return result

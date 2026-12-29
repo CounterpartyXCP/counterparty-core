@@ -770,7 +770,7 @@ def test_utxo_has_balance_uses_the_connection_of_the_caller(ledger_db):
 
     def wait_for_release():
         busy.set()
-        release.wait(30)
+        release.wait(5)
         return 1
 
     first_db.create_scalar_function("wait_for_release", wait_for_release, 0)
@@ -779,12 +779,12 @@ def test_utxo_has_balance_uses_the_connection_of_the_caller(ledger_db):
     )
     thread.start()
     try:
-        assert busy.wait(30)
+        assert busy.wait(5)
         assert balances.utxo_has_balance(ledger_db, utxo) is True
         assert balances.utxo_has_balance(ledger_db, unknown_utxo) is False
     finally:
         release.set()
-        thread.join(30)
+        thread.join(5)
         first_db.close()
 
 
@@ -805,3 +805,55 @@ def test_utxo_has_balance_only_caches_reads_of_its_own_connection(ledger_db, sam
     finally:
         other_db.close()
     assert (utxo in utxo_cache.utxos_with_balance) is same_connection
+
+
+def test_get_last_issuance_uses_the_connection_of_the_caller(ledger_db):
+    """Same as `test_utxo_has_balance_uses_the_connection_of_the_caller`, for
+    the asset cache."""
+    first_db = database.get_db_connection(config.DATABASE, read_only=True)
+    asset_cache = caches.AssetCache(first_db)
+    # force cache misses, by name and by longname
+    expected = asset_cache.assets.pop("DIVISIBLE")
+    longname = next(name for name in asset_cache.assets if "." in name)
+    expected_subasset = asset_cache.assets.pop(longname)
+
+    # keep the first connection busy in another thread, inside a query
+    busy, release = threading.Event(), threading.Event()
+
+    def wait_for_release():
+        busy.set()
+        release.wait(5)
+        return 1
+
+    first_db.create_scalar_function("wait_for_release", wait_for_release, 0)
+    thread = threading.Thread(
+        target=lambda: first_db.execute("SELECT wait_for_release()").fetchall(), daemon=True
+    )
+    thread.start()
+    try:
+        assert busy.wait(5)
+        issuance = issuances.get_last_issuance(ledger_db, "DIVISIBLE")
+        assert issuance["tx_index"] == expected["tx_index"]
+        subasset = issuances.get_last_issuance(ledger_db, longname)
+        assert subasset["tx_index"] == expected_subasset["tx_index"]
+        assert issuances.get_last_issuance(ledger_db, "NOTANASSET") is None
+    finally:
+        release.set()
+        thread.join(5)
+        first_db.close()
+
+
+@pytest.mark.parametrize("same_connection", [True, False])
+def test_get_last_issuance_only_caches_reads_of_its_own_connection(ledger_db, same_connection):
+    """A read with another connection, which may see an older issuance, does not
+    fill the cache of the parser."""
+    asset_cache = caches.AssetCache(ledger_db)
+    del asset_cache.assets["DIVISIBLE"]
+
+    other_db = database.get_db_connection(config.DATABASE, read_only=True)
+    try:
+        caller_db = ledger_db if same_connection else other_db
+        assert issuances.get_last_issuance(caller_db, "DIVISIBLE")["asset"] == "DIVISIBLE"
+    finally:
+        other_db.close()
+    assert ("DIVISIBLE" in asset_cache.assets) is same_connection
