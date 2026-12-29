@@ -1,12 +1,16 @@
 # Release Notes - Counterparty Core v11.7.0 (2026-12-28)
 
-This release keeps credentials out of the startup banner, logs, error messages and Sentry reports, fixes API responses that were served stale after a reorganization or from the node's mempool, pins the SHA-256 digests of the bootstrap snapshots in the source, and moves node telemetry to non-blocking HTTPS heartbeats. It also fixes two blockchain watcher bugs, upgrades the Docker image to Alpine 3.23, and updates dependencies for security advisories.
+This release fixes issuances on assets whose description is locked and the MIME type of asset descriptions, which is a protocol change. It also keeps credentials out of the startup banner, logs, error messages and Sentry reports, fixes API responses that were served stale after a reorganization or from the node's mempool, pins the SHA-256 digests of the bootstrap snapshots in the source, and moves node telemetry to non-blocking HTTPS heartbeats. Finally, it fixes two blockchain watcher bugs, upgrades the Docker image to Alpine 3.23, and updates dependencies for security advisories.
+
+**All node operators must upgrade before mainnet block 984,250, expected around 2027-01-13.** A v11.6.0 node that has not upgraded by then stops parsing at that block and answers API requests with `503 protocol_upgrade_required`. An older node keeps parsing with the old rules and diverges from the network.
 
 # Upgrading
 
 To upgrade, download the latest version of `counterparty-core` and restart `counterparty-server`.
 
-**No reparse, rollback or State DB rebuild is required, and the API stays available throughout.** This release contains no database migration and no protocol change.
+**No reparse, rollback or State DB rebuild is required, and the API stays available throughout, as long as the node upgrades before the activation height.** The protocol change activates ahead of every chain tip, so there is nothing to undo, and this release contains no database migration.
+
+A node that kept parsing with an earlier version past the activation height has parsed those blocks with the old rules. On its first start with v11.7.0 it is rolled back to the activation height and re-parses the blocks since, which also rebuilds the State DB: approximately 30 minutes on mainnet, during which the API is unavailable.
 
 **Nodes still running v11.5.0 or earlier must roll back before starting v11.7.0.** Database upgrade actions only run for the version being installed, so skipping v11.6.0 also skips its mainnet rollback to block 973,417, and skipping v11.5.0 skips its rollback to the `require_reveal_source_signature` activation height. From v11.5.0, run `counterparty-server rollback 973417` on mainnet once with v11.7.0 installed, then start the server; nothing is needed on the other networks. From v11.4.0 or earlier, run `counterparty-server rollback 969320` instead (testnet3: 5151805, testnet4: 154564, signet: 324359). This rolls back both the Ledger DB and the State DB. Alternatively, bootstrap again.
 
@@ -33,6 +37,17 @@ counterparty-server start
 
 The v11.6.0 bootstrap snapshots remain valid and are selected automatically by `counterparty-server bootstrap`, which now also checks them against the SHA-256 digests pinned in this release.
 
+The protocol change activates at the following block heights, the blocks each chain is expected to reach around 2027-01-13:
+
+| Network | `protocol_fixes_11_7_0` |
+| --- | ---: |
+| Mainnet | 984,250 |
+| Testnet3 | 5,500,000 |
+| Testnet4 | 171,700 |
+| Signet | 339,400 |
+
+Testnet3 block times are too erratic for this estimate to be reliable. The change is enabled from block 0 on regtest.
+
 Check the following before upgrading:
 
 - **Bitcoin Core RPC password.** Before this release, the startup banner printed with `-v` showed a password containing `+`, `/`, `=`, `@`, `:` or `%` in clear. If such a banner was stored or shared, change the password.
@@ -41,6 +56,14 @@ Check the following before upgrading:
 - **Docker.** The image runs Python 3.12 on Alpine 3.23 and no longer ships `httpie`, `telnet`, `netcat-openbsd`, `htop`, `pip` or `maturin`. Scripts that run these tools inside the container must be adapted.
 
 # ChangeLog
+
+## Protocol
+
+The following rules activate at the `protocol_fixes_11_7_0` heights listed under [Upgrading](#upgrading).
+
+- Allow issuances on an asset whose description is locked. Locking the description of an asset also blocked every later issuance of that asset: a transfer of ownership, a further issuance or a lock of the supply failed with `Cannot update a locked description`, and a sweep was the only way left to transfer ownership. An issuance is now valid when it carries no description or the current one. Any other description, and a reset, are still refused ([#3520](https://github.com/CounterpartyXCP/counterparty-core/issues/3520)).
+- Read the lock of a description from the whole history of the asset instead of its latest issuance, as the lock of the supply already is. A locked description stays locked whatever happens to the asset afterwards.
+- Keep the MIME type of a description that does not change. An issuance without a description, a lock of the supply or of the description, a transfer of ownership, a sweep or a fairminter kept the description of the asset but reset its MIME type to `text/plain`, so an image or a JSON description was then read as text. The MIME type now changes only together with the description.
 
 ## Security
 

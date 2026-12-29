@@ -61,6 +61,16 @@ UPGRADE_ACTIONS = {
         # (first spend at 973417). The cache is now rebuilt from the recorded
         # `utxos_info`; re-parse the chain so that every node converges.
         "11.6.0": [("rollback", 973417)],
+        # `protocol_fixes_11_7_0` activates ahead of every chain tip (see
+        # protocol_changes.json), so a node that upgrades before that height
+        # has nothing to undo: `rollback()` is a no-op when the target is above
+        # the current tip. The entry is there for a node that stayed on an
+        # earlier version past the activation height and parsed those blocks
+        # with the old rules -- it is rolled back to the activation height and
+        # re-parses them, instead of silently keeping a divergent ledger.
+        # RELEASE STEP: keep these heights equal to the ones in
+        # protocol_changes.json.
+        "11.7.0": [("rollback", 984250)],
     },
     "testnet3": {
         "10.3.0": [("reparse", 0)],
@@ -81,6 +91,7 @@ UPGRADE_ACTIONS = {
         "11.2.0": [("refresh_state_db", 0)],
         "11.4.0": [("refresh_state_db", 0)],
         "11.5.0": [("rollback", 5151805)],
+        "11.7.0": [("rollback", 5500000)],
     },
     "testnet4": {
         "10.10.0": [("rollback", 64492)],
@@ -92,6 +103,7 @@ UPGRADE_ACTIONS = {
         "11.2.0": [("refresh_state_db", 0)],
         "11.4.0": [("refresh_state_db", 0)],
         "11.5.0": [("rollback", 154564)],
+        "11.7.0": [("rollback", 171700)],
     },
     "signet": {
         "11.0.2": [("refresh_state_db", 0)],
@@ -100,6 +112,7 @@ UPGRADE_ACTIONS = {
         "11.2.0": [("refresh_state_db", 0)],
         "11.4.0": [("refresh_state_db", 0)],
         "11.5.0": [("rollback", 324359)],
+        "11.7.0": [("rollback", 339400)],
     },
 }
 

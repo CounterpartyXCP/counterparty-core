@@ -396,6 +396,26 @@ def get_issuances(
     return cursor.fetchall()
 
 
+def is_description_locked(issuances, block_index=None):
+    """Whether the description of an asset is locked, given its valid issuances
+    from the oldest to the latest (`get_issuances(..., first=True)`)."""
+    if not issuances:
+        return False
+    if protocol.enabled("protocol_fixes_11_7_0", block_index):
+        # A lock is permanent, like the lock of the supply (`issuance_lock_fix`).
+        return any(issuance["description_locked"] for issuance in issuances)
+    # Before, only the latest issuance was read.
+    return bool(issuances[-1]["description_locked"])
+
+
+def is_asset_description_locked(db, asset, block_index=None):
+    """Whether the description of `asset` (its name, not its longname) is locked."""
+    issuances = get_issuances(
+        db, asset=asset, status="valid", first=True, current_block_index=block_index
+    )
+    return is_description_locked(issuances, block_index)
+
+
 def get_assets_by_longname(db, asset_longname):
     cursor = db.cursor()
     query = """

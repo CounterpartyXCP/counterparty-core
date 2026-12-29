@@ -1539,5 +1539,15 @@
         "testnet3_block_index": 5420600,
         "testnet4_block_index": 168700,
         "signet_block_index": 336400
+    },
+    "protocol_fixes_11_7_0": {
+        "_comment": "Issue #3520. Once the description of an asset was locked, no issuance of that asset was valid any more (no transfer of ownership, no further supply, no lock of the supply): validate() replaced a missing description by an empty one before testing that it was missing. From the activation height an issuance on such an asset is valid when it carries no description or the current one. The lock is read from every valid issuance of the asset, like the lock of the supply, instead of the latest one. And an issuance, a sweep or a fairminter that does not change the description of an asset keeps its MIME type, instead of resetting it to text/plain. Enforced by the Python parser (ledger.issuances.is_description_locked, issuance.validate, issuance.parse, sweep.parse, fairminter.validate, fairminter.parse). The heights are the blocks each chain is expected to reach around 2027-01-13, about two weeks after the v11.7.0 release (testnet3 block times are too erratic to predict). The `11.7.0` rollback in UPGRADE_ACTIONS (config.py) mirrors these heights: it is a no-op for a node upgrading below them, and recovers a node that stayed on an earlier version past them.",
+        "minimum_version_major": 11,
+        "minimum_version_minor": 7,
+        "minimum_version_revision": 0,
+        "block_index": 984250,
+        "testnet3_block_index": 5500000,
+        "testnet4_block_index": 171700,
+        "signet_block_index": 339400
     }
 }
